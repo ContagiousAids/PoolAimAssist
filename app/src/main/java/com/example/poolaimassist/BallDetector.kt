@@ -113,7 +113,7 @@ class BallDetector(
                     val centerX = (minC + maxC) / 2f * gridStep + gridStep / 2f
                     val centerY = (minR + maxR) / 2f * gridStep + gridStep / 2f
                     val isCue = isNearWhite(avgR, avgG, avgB)
-                    balls.add(Ball(Pt(centerX, centerY), diameter / 2f, isCue))
+                    balls.add(Ball(Pt(centerX, centerY), diameter / 2f, isCue, android.graphics.Color.rgb(avgR, avgG, avgB)))
                 }
             }
         }
