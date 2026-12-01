@@ -33,7 +33,7 @@ class OverlayService : Service() {
     private var controlPanel: ControlPanelView? = null
     private var calibrationOverlay: CalibrationOverlay? = null
     private var windowManager: WindowManager? = null
-    private val detector = BallDetector()
+    private var detector: OnnxBallDetector? = null
     private var calibrating = false
     private var started = false
 
@@ -91,6 +91,7 @@ class OverlayService : Service() {
             )
 
             windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+            detector = OnnxBallDetector(this)
 
             addOverlayWindow()
             addControlPanel()
@@ -130,7 +131,7 @@ class OverlayService : Service() {
             if (calibrating) return
 
             val pockets = CalibrationStore.loadPockets(this)
-            val balls = detector.detectBalls(bitmap, pockets)
+            val balls = detector?.detectBalls(bitmap, pockets).orEmpty()
             val cue = balls.firstOrNull { it.isCueBall }
             val objectBalls = balls.filterNot { it.isCueBall }
 
@@ -271,6 +272,9 @@ class OverlayService : Service() {
     private fun cleanup() {
         runCatching { captureEngine?.stop() }
         captureEngine = null
+
+        runCatching { detector?.close() }
+        detector = null
 
         calibrationOverlay?.let {
             runCatching { windowManager?.removeView(it) }
