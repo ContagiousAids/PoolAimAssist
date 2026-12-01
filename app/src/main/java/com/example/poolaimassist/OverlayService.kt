@@ -129,10 +129,10 @@ class OverlayService : Service() {
         try {
             if (calibrating) return
 
-            val balls = detector.detectBalls(bitmap)
+            val pockets = CalibrationStore.loadPockets(this)
+            val balls = detector.detectBalls(bitmap, pockets)
             val cue = balls.firstOrNull { it.isCueBall }
             val objectBalls = balls.filterNot { it.isCueBall }
-            val pockets = CalibrationStore.loadPockets(this)
 
             val guides = if (cue != null && pockets.size == 6) {
                 TrajectoryCalculator.computeShotGuides(cue, objectBalls, pockets)

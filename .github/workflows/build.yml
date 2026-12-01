@@ -19,6 +19,16 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
+      - name: Export pool-trained YOLO model
+        run: |
+          python3 -m venv /tmp/yolo-env
+          /tmp/yolo-env/bin/pip install ultralytics==8.3.40
+          curl -L --fail --retry 3 -o /tmp/poolballs.pt https://raw.githubusercontent.com/sarataboas/8_BallPool_ComputerVision/main/detection_and_retrieval/ball_detection/experiments/exp02_yolo11n_without_dots/weights/best.pt
+          /tmp/yolo-env/bin/python -c 'from ultralytics import YOLO; YOLO("/tmp/poolballs.pt").export(format="onnx", imgsz=640, opset=12, simplify=False, dynamic=False, nms=False, device="cpu")'
+          mkdir -p app/src/main/assets
+          cp /tmp/poolballs.onnx app/src/main/assets/poolballs.onnx
+          test -s app/src/main/assets/poolballs.onnx
+
       - name: Install Android SDK
         run: |
           mkdir -p $ANDROID_HOME/cmdline-tools
