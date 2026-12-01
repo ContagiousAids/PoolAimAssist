@@ -6,23 +6,18 @@ import android.app.NotificationManager
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.graphics.PixelFormat
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.Handler
-import android.os.Looper
 import android.os.IBinder
+import android.os.Looper
 import android.view.Gravity
 import android.view.WindowManager
 import androidx.core.app.NotificationCompat
 
-/**
- * Foreground service that owns the MediaProjection session, runs the capture ->
- * detect -> compute-guides -> draw loop, and hosts the overlay window.
- *
- * Started with the MediaProjection permission result Intent + resultCode from MainActivity.
- */
 class OverlayService : Service() {
 
     companion object {
@@ -40,176 +35,266 @@ class OverlayService : Service() {
     private var windowManager: WindowManager? = null
     private val detector = BallDetector()
     private var calibrating = false
+    private var started = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        startForeground(NOTIFICATION_ID, buildNotification())
+        if (started) return START_NOT_STICKY
 
-        val resultCode = intent?.getIntExtra(EXTRA_RESULT_CODE, -1) ?: -1
-        val resultData: Intent? = intent?.getParcelableExtra(EXTRA_RESULT_DATA)
+        try {
+            createNotificationChannel()
 
-        if (resultCode == -1 || resultData == null) {
-            stopSelf()
+            val notification = buildNotification(
+                "Starting screen capture and overlay..."
+            )
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+                )
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+
+            val resultCode = intent?.getIntExtra(EXTRA_RESULT_CODE, -1) ?: -1
+
+            val resultData: Intent? = if (Build.VERSION.SDK_INT >= 33) {
+                intent?.getParcelableExtra(EXTRA_RESULT_DATA, Intent::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                intent?.getParcelableExtra(EXTRA_RESULT_DATA)
+            }
+
+            if (resultCode != RESULT_OK || resultData == null) {
+                throw IllegalStateException(
+                    "Screen capture permission data was missing. Stop and start the app again."
+                )
+            }
+
+            val manager = getSystemService(Context.MEDIA_PROJECTION_SERVICE)
+                as MediaProjectionManager
+
+            mediaProjection = manager.getMediaProjection(resultCode, resultData)
+                ?: throw IllegalStateException("Android did not provide a screen capture session.")
+
+            mediaProjection?.registerCallback(
+                object : MediaProjection.Callback() {
+                    override fun onStop() {
+                        updateNotification("Screen capture stopped. Start Aim Assist again.")
+                        stopSelf()
+                    }
+                },
+                Handler(Looper.getMainLooper())
+            )
+
+            windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+
+            addOverlayWindow()
+            addControlPanel()
+
+            if (!CalibrationStore.hasCalibration(this)) {
+                startCalibration()
+            }
+
+            val projection = mediaProjection
+                ?: throw IllegalStateException("Screen capture session disappeared.")
+
+            captureEngine = CaptureEngine(this, projection) { bitmap ->
+                try {
+                    processFrame(bitmap)
+                } catch (_: Exception) {
+                    if (!bitmap.isRecycled) bitmap.recycle()
+                }
+            }
+
+            captureEngine?.start()
+                ?: throw IllegalStateException("Screen capture engine failed to start.")
+
+            started = true
+            updateNotification("Overlay active. Open 8 Ball Pool.")
+            return START_NOT_STICKY
+
+        } catch (e: Exception) {
+            val reason = e.message ?: e.javaClass.simpleName
+            updateNotification("STARTUP FAILED: $reason")
+            cleanup()
             return START_NOT_STICKY
         }
-
-        val projectionManager = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-        mediaProjection = projectionManager.getMediaProjection(resultCode, resultData)
-
-        // Required since Android 14: a callback must be registered before createVirtualDisplay()
-        // is called, or the system throws a SecurityException.
-        mediaProjection?.registerCallback(object : MediaProjection.Callback() {
-            override fun onStop() {
-                stopSelf()
-            }
-        }, Handler(Looper.getMainLooper()))
-
-        addOverlayWindow()
-        addControlPanel()
-
-        if (!CalibrationStore.hasCalibration(this)) {
-            // First run: walk the user through tapping the 6 pockets before showing guides.
-            startCalibration()
-        }
-
-        mediaProjection?.let { projection ->
-            captureEngine = CaptureEngine(this, projection) { bitmap ->
-                processFrame(bitmap)
-            }
-            captureEngine?.start()
-        }
-
-        return START_STICKY
     }
 
     private fun processFrame(bitmap: android.graphics.Bitmap) {
-        if (calibrating) {
+        try {
+            if (calibrating) return
+
+            val balls = detector.detectBalls(bitmap)
+            val cue = balls.firstOrNull { it.isCueBall }
+            val objectBalls = balls.filterNot { it.isCueBall }
+            val pockets = CalibrationStore.loadPockets(this)
+
+            val guides = if (cue != null && pockets.size == 6) {
+                TrajectoryCalculator.computeShotGuides(cue, objectBalls, pockets)
+            } else {
+                emptyList()
+            }
+
+            overlayView?.setPockets(pockets)
+            overlayView?.update(cue, guides)
+        } finally {
             if (!bitmap.isRecycled) bitmap.recycle()
-            return
         }
-        val balls = detector.detectBalls(bitmap)
-        val cue = balls.firstOrNull { it.isCueBall }
-        val objectBalls = balls.filterNot { it.isCueBall }
-        val pockets = CalibrationStore.loadPockets(this)
+    }
 
-        val guides = if (cue != null && pockets.isNotEmpty()) {
-            TrajectoryCalculator.computeShotGuides(cue, objectBalls, pockets)
-        } else emptyList()
-
-        overlayView?.setPockets(pockets)
-        overlayView?.update(cue, guides)
-
-        if (!bitmap.isRecycled) bitmap.recycle()
+    private fun overlayType(): Int {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        } else {
+            @Suppress("DEPRECATION")
+            WindowManager.LayoutParams.TYPE_PHONE
+        }
     }
 
     private fun addOverlayWindow() {
-        windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        val wm = windowManager
+            ?: throw IllegalStateException("Window manager unavailable.")
+
         val view = OverlayView(this)
-        overlayView = view
-
-        val overlayType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-        else
-            @Suppress("DEPRECATION") WindowManager.LayoutParams.TYPE_PHONE
-
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.MATCH_PARENT,
-            overlayType,
+            overlayType(),
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         )
-        params.gravity = Gravity.TOP or Gravity.START
 
-        windowManager?.addView(view, params)
+        params.gravity = Gravity.TOP or Gravity.START
+        wm.addView(view, params)
+        overlayView = view
     }
 
     private fun addControlPanel() {
-        val wm = windowManager ?: return
-        val overlayType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-        else
-            @Suppress("DEPRECATION") WindowManager.LayoutParams.TYPE_PHONE
+        val wm = windowManager
+            ?: throw IllegalStateException("Window manager unavailable.")
 
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
-            overlayType,
+            overlayType(),
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
             PixelFormat.TRANSLUCENT
         )
+
         params.gravity = Gravity.TOP or Gravity.START
         params.x = 24
         params.y = 120
 
         val panel = ControlPanelView(
-            this, wm, params,
+            this,
+            wm,
+            params,
             onCalibrate = { startCalibration() },
             onStop = { stopSelf() }
         )
-        controlPanel = panel
+
         wm.addView(panel, params)
+        controlPanel = panel
     }
 
     private fun startCalibration() {
         if (calibrating) return
-        calibrating = true
-        val wm = windowManager ?: return
 
-        val overlayType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-        else
-            @Suppress("DEPRECATION") WindowManager.LayoutParams.TYPE_PHONE
+        val wm = windowManager
+            ?: throw IllegalStateException("Cannot calibrate: window manager unavailable.")
 
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.MATCH_PARENT,
-            overlayType,
+            overlayType(),
             WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         )
+
         params.gravity = Gravity.TOP or Gravity.START
 
         val calib = CalibrationOverlay(this) { pockets ->
             CalibrationStore.savePockets(this, pockets)
             stopCalibration()
         }
-        calibrationOverlay = calib
+
         wm.addView(calib, params)
+        calibrationOverlay = calib
+        calibrating = true
     }
 
     private fun stopCalibration() {
         calibrating = false
-        calibrationOverlay?.let { windowManager?.removeView(it) }
+        calibrationOverlay?.let {
+            runCatching { windowManager?.removeView(it) }
+        }
         calibrationOverlay = null
         overlayView?.setPockets(CalibrationStore.loadPockets(this))
     }
 
-    private fun buildNotification(): Notification {
+    private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
-                CHANNEL_ID, "Pool Aim Assist", NotificationManager.IMPORTANCE_LOW
+                CHANNEL_ID,
+                "Pool Aim Assist",
+                NotificationManager.IMPORTANCE_LOW
             )
-            val nm = getSystemService(NotificationManager::class.java)
-            nm.createNotificationChannel(channel)
+            getSystemService(NotificationManager::class.java)
+                .createNotificationChannel(channel)
         }
+    }
+
+    private fun buildNotification(message: String): Notification {
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("Pool Aim Assist is running")
-            .setContentText("Showing shot guides over the table")
+            .setContentTitle("Pool Aim Assist")
+            .setContentText(message)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(message))
             .setSmallIcon(android.R.drawable.ic_menu_camera)
             .setOngoing(true)
             .build()
     }
 
+    private fun updateNotification(message: String) {
+        runCatching {
+            getSystemService(NotificationManager::class.java)
+                .notify(NOTIFICATION_ID, buildNotification(message))
+        }
+    }
+
+    private fun cleanup() {
+        runCatching { captureEngine?.stop() }
+        captureEngine = null
+
+        calibrationOverlay?.let {
+            runCatching { windowManager?.removeView(it) }
+        }
+        calibrationOverlay = null
+
+        controlPanel?.let {
+            runCatching { windowManager?.removeView(it) }
+        }
+        controlPanel = null
+
+        overlayView?.let {
+            runCatching { windowManager?.removeView(it) }
+        }
+        overlayView = null
+
+        runCatching { mediaProjection?.stop() }
+        mediaProjection = null
+        calibrating = false
+        started = false
+    }
+
     override fun onDestroy() {
+        cleanup()
         super.onDestroy()
-        captureEngine?.stop()
-        overlayView?.let { runCatching { windowManager?.removeView(it) } }
-        controlPanel?.let { runCatching { windowManager?.removeView(it) } }
-        calibrationOverlay?.let { runCatching { windowManager?.removeView(it) } }
-        mediaProjection?.stop()
     }
 }
