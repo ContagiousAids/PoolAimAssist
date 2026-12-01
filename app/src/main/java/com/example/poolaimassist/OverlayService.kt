@@ -68,7 +68,7 @@ class OverlayService : Service() {
                 intent?.getParcelableExtra(EXTRA_RESULT_DATA)
             }
 
-            if (resultCode != RESULT_OK || resultData == null) {
+            if (resultCode != android.app.Activity.RESULT_OK || resultData == null) {
                 throw IllegalStateException(
                     "Screen capture permission data was missing. Stop and start the app again."
                 )
