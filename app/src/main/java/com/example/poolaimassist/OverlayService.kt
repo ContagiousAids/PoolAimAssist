@@ -144,7 +144,7 @@ class OverlayService : Service() {
             }
 
             overlayView?.setPockets(pockets)
-            overlayView?.update(cue, guides, balls.size)
+            overlayView?.update(cue, guides, balls.size, bitmap.width, bitmap.height)
         } finally {
             if (!bitmap.isRecycled) bitmap.recycle()
         }

@@ -21,6 +21,8 @@ class OverlayView(context: Context) : View(context) {
 
     @Volatile
     private var detectedBallCount = 0
+    private var frameWidth = 0
+    private var frameHeight = 0
 
     private val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
@@ -46,6 +48,15 @@ class OverlayView(context: Context) : View(context) {
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
+
+        // Capture pixels and overlay-window pixels are not guaranteed to match.
+        // Draw all game-coordinate objects using the captured frame dimensions.
+        if (frameWidth > 0 && frameHeight > 0) {
+            canvas.scale(
+                width.toFloat() / frameWidth,
+                height.toFloat() / frameHeight
+            )
+        }
 
         val pockets = pocketPoints
 
@@ -213,11 +224,17 @@ class OverlayView(context: Context) : View(context) {
     fun update(
         cue: Ball?,
         newGuides: List<ShotGuide>,
-        ballCount: Int = 0
+        ballCount: Int = 0,
+        sourceWidth: Int = 0,
+        sourceHeight: Int = 0
     ) {
         cueBall = cue
         guides = newGuides
         detectedBallCount = ballCount
+        if (sourceWidth > 0 && sourceHeight > 0) {
+            frameWidth = sourceWidth
+            frameHeight = sourceHeight
+        }
         postInvalidate()
     }
 
