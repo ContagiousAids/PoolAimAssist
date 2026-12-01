@@ -34,6 +34,7 @@ class OverlayService : Service() {
     private var calibrationOverlay: CalibrationOverlay? = null
     private var windowManager: WindowManager? = null
     private var detector: OnnxBallDetector? = null
+    private val ballStabilizer = BallStabilizer()
     private var calibrating = false
     private var started = false
 
@@ -131,7 +132,8 @@ class OverlayService : Service() {
             if (calibrating) return
 
             val pockets = CalibrationStore.loadPockets(this)
-            val balls = detector?.detectBalls(bitmap, pockets).orEmpty()
+            val rawBalls = detector?.detectBalls(bitmap, pockets).orEmpty()
+            val balls = ballStabilizer.update(rawBalls)
             val cue = balls.firstOrNull { it.isCueBall }
             val objectBalls = balls.filterNot { it.isCueBall }
 
@@ -232,6 +234,7 @@ class OverlayService : Service() {
     }
 
     private fun stopCalibration() {
+        ballStabilizer.clear()
         calibrating = false
         calibrationOverlay?.let {
             runCatching { windowManager?.removeView(it) }

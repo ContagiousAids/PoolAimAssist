@@ -95,7 +95,7 @@ class OnnxBallDetector(context: Context) : AutoCloseable {
                                 cls = c - 4
                             }
                         }
-                        if (conf < 0.22f || cls < 0) continue
+                        if (conf < 0.12f || cls < 0) continue
 
                         val cx = ch[0][i]
                         val cy = ch[1][i]

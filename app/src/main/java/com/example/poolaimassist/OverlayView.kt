@@ -62,6 +62,16 @@ class OverlayView(context: Context) : View(context) {
         )
 
         val cue = cueBall ?: return
+
+        // Cyan ring confirms where the detector believes the cue ball is.
+        ghostPaint.color = Color.CYAN
+        canvas.drawCircle(
+            cue.center.x,
+            cue.center.y,
+            max(12f, cue.radiusPx * 1.5f),
+            ghostPaint
+        )
+
         if (guides.isEmpty()) return
 
         // Draw all possible shots using the colour of their target object ball.

@@ -18,7 +18,7 @@ import kotlin.math.PI
  */
 object TrajectoryCalculator {
 
-    private const val MAX_CUT_ANGLE_DEG = 80f // beyond this the shot is not realistically makeable
+    private const val MAX_CUT_ANGLE_DEG = 88f // beyond this the shot is not realistically makeable
 
     fun computeShotGuides(cueBall: Ball, objectBalls: List<Ball>, pockets: List<Pt>): List<ShotGuide> {
         if (pockets.isEmpty()) return emptyList()
