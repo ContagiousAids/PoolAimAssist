@@ -5,8 +5,8 @@ import android.content.Context
 /** Stores pocket positions normalized to the calibration window, not physical pixels. */
 object CalibrationStore {
     // New preference namespace intentionally discards old raw-screen-pixel calibration.
-    private const val PREFS = "pool_aim_assist_calibration_v2"
-    private const val KEY_POCKETS = "normalized_pockets"
+    private const val PREFS = "pool_aim_assist_calibration_v3"
+    private const val KEY_POCKETS = "screen_normalized_pockets"
 
     fun savePockets(context: Context, pockets: List<Pt>) {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)

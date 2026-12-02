@@ -97,9 +97,7 @@ class OverlayService : Service() {
             addOverlayWindow()
             addControlPanel()
 
-            if (!CalibrationStore.hasCalibration(this)) {
-                startCalibration()
-            }
+            // Start with automatic table/pocket detection; manual calibration is optional.
 
             val projection = mediaProjection
                 ?: throw IllegalStateException("Screen capture session disappeared.")
@@ -131,7 +129,8 @@ class OverlayService : Service() {
         try {
             if (calibrating) return
 
-            val pockets = CalibrationStore.loadPockets(this, bitmap.width, bitmap.height)
+            val savedPockets = CalibrationStore.loadPockets(this, bitmap.width, bitmap.height)
+            val pockets = if (savedPockets.size == 6) savedPockets else AutoPocketDetector.detect(bitmap)
             val rawBalls = detector?.detectBalls(bitmap, pockets).orEmpty()
             val balls = ballStabilizer.update(rawBalls)
             val cue = balls.firstOrNull { it.isCueBall }
@@ -217,7 +216,8 @@ class OverlayService : Service() {
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.MATCH_PARENT,
             overlayType(),
-            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
             PixelFormat.TRANSLUCENT
         )
 
