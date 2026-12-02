@@ -1,149 +1,166 @@
 package com.example.poolaimassist
 
 import android.graphics.Bitmap
+import android.graphics.Color
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sqrt
 
-/**
- * Lightweight, dependency-free ball detector.
- *
- * Strategy (works reasonably well for the flat, evenly-lit look of a pool table screenshot,
- * without needing OpenCV / TensorFlow / any native CV library):
- *
- *  1. Downsample the captured frame to a coarse grid (keeps this fast enough to run several
- *     times per second in pure Kotlin on the CPU).
- *  2. Estimate the "table color" as the most common color among the sampled grid cells
- *     (the felt dominates the frame).
- *  3. Mark every grid cell whose color differs enough from the table color as "foreground".
- *  4. Group foreground cells into blobs with a flood fill (4-connected).
- *  5. Keep blobs whose bounding box is roughly square and within a plausible ball-size range
- *     -> those are candidate balls. Their average color classifies cue ball (near-white) vs
- *     object balls.
- *
- * This is intentionally simple and tunable (see the constants below) rather than a full
- * production CV pipeline -- swap this class out for an OpenCV/ML-based implementation later
- * if you want more robust detection across different table skins.
- */
 class BallDetector(
-    private val gridStep: Int = 6,              // sample every Nth pixel (perf knob)
-    private val colorDiffThreshold: Int = 42,    // how different from table color = "foreground"
-    private val minBlobDiameterPx: Int = 10,     // ignore tiny noise blobs
-    private val maxBlobDiameterFraction: Float = 0.12f // ignore blobs bigger than X% of frame width (not a ball)
+    private val gridStep: Int = 3,
+    private val colorThreshold: Double = 48.0
 ) {
+    fun detectBalls(bitmap: Bitmap, pockets: List<Pt>): List<Ball> {
+        if (pockets.size != 6) return emptyList()
 
-    fun detectBalls(bitmap: Bitmap): List<Ball> {
-        val w = bitmap.width
-        val h = bitmap.height
-        val cols = w / gridStep
-        val rows = h / gridStep
-        if (cols < 4 || rows < 4) return emptyList()
+        val width = bitmap.width
+        val height = bitmap.height
 
-        // Sample a coarse grid of colors once.
+        val left = pockets.minOf { it.x }.toInt().coerceIn(0, width - 1)
+        val right = pockets.maxOf { it.x }.toInt().coerceIn(left + 1, width)
+        val top = pockets.minOf { it.y }.toInt().coerceIn(0, height - 1)
+        val bottom = pockets.maxOf { it.y }.toInt().coerceIn(top + 1, height)
+
+        val cols = ((right - left) / gridStep) + 1
+        val rows = ((bottom - top) / gridStep) + 1
+        if (cols < 10 || rows < 10) return emptyList()
+
         val grid = IntArray(cols * rows)
+
         for (r in 0 until rows) {
             for (c in 0 until cols) {
-                grid[r * cols + c] = bitmap.getPixel(c * gridStep, r * gridStep)
+                val x = (left + c * gridStep).coerceAtMost(width - 1)
+                val y = (top + r * gridStep).coerceAtMost(height - 1)
+                grid[r * cols + c] = bitmap.getPixel(x, y)
             }
         }
 
-        val tableColor = estimateDominantColor(grid)
+        // Estimate felt colour from the central table area, not the phone screen.
+        val feltSamples = ArrayList<Int>()
+        for (r in rows / 5 until rows * 4 / 5) {
+            for (c in cols / 5 until cols * 4 / 5) {
+                feltSamples.add(grid[r * cols + c])
+            }
+        }
 
-        val visited = BooleanArray(cols * rows)
-        val balls = mutableListOf<Ball>()
-        val maxBlobDiameterPx = w * maxBlobDiameterFraction
+        val felt = dominantColor(feltSamples)
+        val expectedDiameter = (right - left) / 16f
+        val minDiameter = expectedDiameter * 0.45f
+        val maxDiameter = expectedDiameter * 1.8f
 
-        for (r in 0 until rows) {
-            for (c in 0 until cols) {
-                val idx = r * cols + c
-                if (visited[idx]) continue
-                val color = grid[idx]
-                if (!isForeground(color, tableColor)) {
-                    visited[idx] = true
-                    continue
-                }
-                // Flood fill this blob.
-                val stack = ArrayDeque<Int>()
-                stack.addLast(idx)
-                visited[idx] = true
-                var minC = c; var maxC = c; var minR = r; var maxR = r
-                var sumR = 0L; var sumG = 0L; var sumB = 0L; var count = 0L
+        val foreground = BooleanArray(grid.size)
+        for (i in grid.indices) {
+            foreground[i] = colorDistance(grid[i], felt) > colorThreshold
+        }
 
-                while (stack.isNotEmpty()) {
-                    val cur = stack.removeLast()
-                    val cr = cur / cols
-                    val cc = cur % cols
-                    val curColor = grid[cur]
-                    sumR += (curColor shr 16) and 0xFF
-                    sumG += (curColor shr 8) and 0xFF
-                    sumB += curColor and 0xFF
-                    count++
-                    minC = min(minC, cc); maxC = max(maxC, cc)
-                    minR = min(minR, cr); maxR = max(maxR, cr)
+        val visited = BooleanArray(grid.size)
+        val results = ArrayList<Ball>()
 
-                    val neighbors = intArrayOf(cur - 1, cur + 1, cur - cols, cur + cols)
-                    for (n in neighbors) {
-                        if (n < 0 || n >= grid.size) continue
-                        // avoid wrap-around on row boundaries
-                        val nr = n / cols
-                        if (abs(nr - cr) > 1) continue
-                        if (visited[n]) continue
-                        if (isForeground(grid[n], tableColor)) {
-                            visited[n] = true
-                            stack.addLast(n)
-                        } else {
-                            visited[n] = true
+        for (start in grid.indices) {
+            if (!foreground[start] || visited[start]) continue
+
+            val queue = ArrayDeque<Int>()
+            queue.addLast(start)
+            visited[start] = true
+
+            var minC = cols
+            var maxC = 0
+            var minR = rows
+            var maxR = 0
+            var sumR = 0L
+            var sumG = 0L
+            var sumB = 0L
+            var count = 0
+
+            while (queue.isNotEmpty()) {
+                val index = queue.removeLast()
+                val r = index / cols
+                val c = index % cols
+                val color = grid[index]
+
+                minC = min(minC, c)
+                maxC = max(maxC, c)
+                minR = min(minR, r)
+                maxR = max(maxR, r)
+
+                sumR += Color.red(color)
+                sumG += Color.green(color)
+                sumB += Color.blue(color)
+                count++
+
+                // Eight-connected flood fill, without wrapping across rows.
+                for (dy in -1..1) {
+                    for (dx in -1..1) {
+                        if (dx == 0 && dy == 0) continue
+                        val nc = c + dx
+                        val nr = r + dy
+                        if (nc !in 0 until cols || nr !in 0 until rows) continue
+
+                        val next = nr * cols + nc
+                        if (!visited[next] && foreground[next]) {
+                            visited[next] = true
+                            queue.addLast(next)
                         }
                     }
                 }
+            }
 
-                val blobWpx = (maxC - minC + 1) * gridStep
-                val blobHpx = (maxR - minR + 1) * gridStep
-                val diameter = max(blobWpx, blobHpx).toFloat()
-                val aspect = blobWpx.toFloat() / blobHpx.toFloat()
+            val blobW = (maxC - minC + 1) * gridStep.toFloat()
+            val blobH = (maxR - minR + 1) * gridStep.toFloat()
+            val diameter = max(blobW, blobH)
+            val aspect = blobW / max(1f, blobH)
 
-                val looksRound = aspect in 0.6f..1.6f
-                val plausibleSize = diameter in minBlobDiameterPx.toFloat()..maxBlobDiameterPx
+            // Reject rails, UI remnants, long marks and tiny noise.
+            val roundEnough = aspect in 0.58f..1.72f
+            val correctSize = diameter in minDiameter..maxDiameter
+            val enoughPixels = count >= 5
 
-                if (looksRound && plausibleSize && count > 0) {
-                    val avgR = (sumR / count).toInt()
-                    val avgG = (sumG / count).toInt()
-                    val avgB = (sumB / count).toInt()
-                    val centerX = (minC + maxC) / 2f * gridStep + gridStep / 2f
-                    val centerY = (minR + maxR) / 2f * gridStep + gridStep / 2f
-                    val isCue = isNearWhite(avgR, avgG, avgB)
-                    balls.add(Ball(Pt(centerX, centerY), diameter / 2f, isCue, android.graphics.Color.rgb(avgR, avgG, avgB)))
-                }
+            if (roundEnough && correctSize && enoughPixels) {
+                val r = (sumR / count).toInt()
+                val g = (sumG / count).toInt()
+                val b = (sumB / count).toInt()
+
+                val centerX = left + (minC + maxC) / 2f * gridStep
+                val centerY = top + (minR + maxR) / 2f * gridStep
+                val isCue = r > 185 && g > 185 && b > 185
+
+                results.add(
+                    Ball(
+                        Pt(centerX, centerY),
+                        diameter / 2f,
+                        isCue,
+                        Color.rgb(r, g, b)
+                    )
+                )
             }
         }
 
-        return balls
+        // Avoid reporting multiple detections at almost the same position.
+        return results.sortedBy { it.center.y }.distinctBy { ball ->
+            results.indexOfFirst {
+                abs(it.center.x - ball.center.x) < expectedDiameter * 0.45f &&
+                abs(it.center.y - ball.center.y) < expectedDiameter * 0.45f
+            }
+        }
     }
 
-    private fun isForeground(color: Int, tableColor: Int): Boolean {
-        val dr = ((color shr 16) and 0xFF) - ((tableColor shr 16) and 0xFF)
-        val dg = ((color shr 8) and 0xFF) - ((tableColor shr 8) and 0xFF)
-        val db = (color and 0xFF) - (tableColor and 0xFF)
-        val dist = sqrt((dr * dr + dg * dg + db * db).toDouble())
-        return dist > colorDiffThreshold
+    private fun colorDistance(a: Int, b: Int): Double {
+        val dr = Color.red(a) - Color.red(b)
+        val dg = Color.green(a) - Color.green(b)
+        val db = Color.blue(a) - Color.blue(b)
+        return sqrt((dr * dr + dg * dg + db * db).toDouble())
     }
 
-    private fun isNearWhite(r: Int, g: Int, b: Int): Boolean {
-        return r > 190 && g > 190 && b > 190
-    }
-
-    /** Most common color in the sampled grid, bucketed to reduce noise from anti-aliasing/lighting. */
-    private fun estimateDominantColor(grid: IntArray): Int {
+    private fun dominantColor(samples: List<Int>): Int {
         val buckets = HashMap<Int, Int>()
-        val bucketSize = 16
-        for (color in grid) {
-            val r = ((color shr 16) and 0xFF) / bucketSize * bucketSize
-            val g = ((color shr 8) and 0xFF) / bucketSize * bucketSize
-            val b = (color and 0xFF) / bucketSize * bucketSize
-            val key = (r shl 16) or (g shl 8) or b
+        for (color in samples) {
+            val r = Color.red(color) / 16 * 16
+            val g = Color.green(color) / 16 * 16
+            val b = Color.blue(color) / 16 * 16
+            val key = Color.rgb(r, g, b)
             buckets[key] = (buckets[key] ?: 0) + 1
         }
-        return buckets.maxByOrNull { it.value }?.key ?: 0x228B22 // fallback: felt green
+        return buckets.maxByOrNull { it.value }?.key ?: Color.rgb(30, 120, 70)
     }
 }
