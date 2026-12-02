@@ -76,7 +76,8 @@ class OnnxBallDetector(context: Context) : AutoCloseable {
                     val output = result[0] as OnnxTensor
                     val values = output.value as Array<Array<FloatArray>>
                     val ch = values[0]
-                    if (ch.size < 8) return emptyList()
+                    // Five model classes: Black, Cue, Dot, Solid, Striped.
+                    if (ch.size < 9) return emptyList()
 
                     val left = pockets.minOf { it.x }
                     val right = pockets.maxOf { it.x }
@@ -89,13 +90,14 @@ class OnnxBallDetector(context: Context) : AutoCloseable {
                     for (i in ch[0].indices) {
                         var cls = -1
                         var conf = 0f
-                        for (c in 4..7) {
+                        for (c in 4..8) {
                             if (ch[c][i] > conf) {
                                 conf = ch[c][i]
                                 cls = c - 4
                             }
                         }
-                        if (conf < 0.12f || cls < 0) continue
+                        // Ignore decorative rail dots (class 2).
+                        if (conf < 0.12f || cls < 0 || cls == 2) continue
 
                         val cx = ch[0][i]
                         val cy = ch[1][i]
