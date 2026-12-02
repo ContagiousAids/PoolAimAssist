@@ -59,7 +59,10 @@ class CalibrationOverlay(
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (event.action == MotionEvent.ACTION_DOWN) {
             if (tapped.size < labels.size) {
-                tapped.add(Pt(event.rawX, event.rawY))
+                // Window-relative normalized coordinates map cleanly to captured pixels.
+                val nx = (event.x / width.toFloat()).coerceIn(0f, 1f)
+                val ny = (event.y / height.toFloat()).coerceIn(0f, 1f)
+                tapped.add(Pt(nx, ny))
                 invalidate()
                 if (tapped.size == labels.size) {
                     postDelayed({ onComplete(tapped.toList()) }, 300)

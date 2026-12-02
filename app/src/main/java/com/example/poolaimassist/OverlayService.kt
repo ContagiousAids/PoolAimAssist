@@ -131,7 +131,7 @@ class OverlayService : Service() {
         try {
             if (calibrating) return
 
-            val pockets = CalibrationStore.loadPockets(this)
+            val pockets = CalibrationStore.loadPockets(this, bitmap.width, bitmap.height)
             val rawBalls = detector?.detectBalls(bitmap, pockets).orEmpty()
             val balls = ballStabilizer.update(rawBalls)
             val cue = balls.firstOrNull { it.isCueBall }

@@ -49,98 +49,49 @@ class OverlayView(context: Context) : View(context) {
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
 
-        // Capture pixels and overlay-window pixels are not guaranteed to match.
-        // Draw all game-coordinate objects using the captured frame dimensions.
-        if (frameWidth > 0 && frameHeight > 0) {
-            canvas.scale(
-                width.toFloat() / frameWidth,
-                height.toFloat() / frameHeight
-            )
-        }
+        val sourceW = frameWidth.takeIf { it > 0 } ?: width
+        val sourceH = frameHeight.takeIf { it > 0 } ?: height
+        if (sourceW <= 0 || sourceH <= 0 || width <= 0 || height <= 0) return
+
+        // Fit the captured frame uniformly. Independent X/Y scaling distorted calibration.
+        val scale = min(width.toFloat() / sourceW, height.toFloat() / sourceH)
+        val offsetX = (width - sourceW * scale) / 2f
+        val offsetY = (height - sourceH * scale) / 2f
+        canvas.save()
+        canvas.translate(offsetX, offsetY)
+        canvas.scale(scale, scale)
 
         val pockets = pocketPoints
+        for (p in pockets) canvas.drawCircle(p.x, p.y, 22f, pocketPaint)
+        canvas.drawText("BALLS: $detectedBallCount  SHOTS: ${guides.size}", 24f, 42f, statusPaint)
 
-        for (p in pockets) {
-            canvas.drawCircle(p.x, p.y, 22f, pocketPaint)
+        val cue = cueBall
+        if (cue != null) {
+            ghostPaint.color = Color.CYAN
+            canvas.drawCircle(cue.center.x, cue.center.y, max(12f, cue.radiusPx * 1.5f), ghostPaint)
+
+            if (guides.isNotEmpty()) {
+                for (guide in guides.drop(1)) {
+                    val colour = visibleBallColour(guide.objectBall.color)
+                    linePaint.color = colour
+                    linePaint.alpha = 145
+                    linePaint.strokeWidth = 3.5f
+                    drawExtendedRay(canvas, cue.center, guide.ghostBallCenter, linePaint, pockets)
+                    drawExtendedRay(canvas, guide.objectBall.center, guide.pocket, linePaint, pockets)
+                }
+
+                val best = guides.first()
+                val bestColour = visibleBallColour(best.objectBall.color)
+                linePaint.color = bestColour
+                linePaint.alpha = 255
+                linePaint.strokeWidth = 7f
+                drawExtendedRay(canvas, cue.center, best.ghostBallCenter, linePaint, pockets)
+                drawExtendedRay(canvas, best.objectBall.center, best.pocket, linePaint, pockets)
+                ghostPaint.color = bestColour
+                canvas.drawCircle(best.ghostBallCenter.x, best.ghostBallCenter.y, best.objectBall.radiusPx, ghostPaint)
+            }
         }
-
-        // Diagnostic counter: helps distinguish detection problems from drawing problems.
-        canvas.drawText(
-            "BALLS: $detectedBallCount  SHOTS: ${guides.size}",
-            24f,
-            42f,
-            statusPaint
-        )
-
-        val cue = cueBall ?: return
-
-        // Cyan ring confirms where the detector believes the cue ball is.
-        ghostPaint.color = Color.CYAN
-        canvas.drawCircle(
-            cue.center.x,
-            cue.center.y,
-            max(12f, cue.radiusPx * 1.5f),
-            ghostPaint
-        )
-
-        if (guides.isEmpty()) return
-
-        // Draw all possible shots using the colour of their target object ball.
-        for (guide in guides.drop(1)) {
-            val colour = visibleBallColour(guide.objectBall.color)
-
-            linePaint.color = colour
-            linePaint.alpha = 145
-            linePaint.strokeWidth = 3.5f
-
-            drawExtendedRay(
-                canvas,
-                cue.center,
-                guide.ghostBallCenter,
-                linePaint,
-                pockets
-            )
-
-            drawExtendedRay(
-                canvas,
-                guide.objectBall.center,
-                guide.pocket,
-                linePaint,
-                pockets
-            )
-        }
-
-        // Highlight the easiest shot.
-        val best = guides.first()
-        val bestColour = visibleBallColour(best.objectBall.color)
-
-        linePaint.color = bestColour
-        linePaint.alpha = 255
-        linePaint.strokeWidth = 7f
-
-        drawExtendedRay(
-            canvas,
-            cue.center,
-            best.ghostBallCenter,
-            linePaint,
-            pockets
-        )
-
-        drawExtendedRay(
-            canvas,
-            best.objectBall.center,
-            best.pocket,
-            linePaint,
-            pockets
-        )
-
-        ghostPaint.color = bestColour
-        canvas.drawCircle(
-            best.ghostBallCenter.x,
-            best.ghostBallCenter.y,
-            best.objectBall.radiusPx,
-            ghostPaint
-        )
+        canvas.restore()
     }
 
     /**
@@ -158,15 +109,11 @@ class OverlayView(context: Context) : View(context) {
         if (direction.length() < 0.001f) return
 
         val left = max(0f, (pockets.minOfOrNull { it.x } ?: 0f) - 35f)
-        val right = min(
-            canvas.width.toFloat(),
-            (pockets.maxOfOrNull { it.x } ?: canvas.width.toFloat()) + 35f
-        )
+        val sourceW = frameWidth.takeIf { it > 0 }?.toFloat() ?: canvas.width.toFloat()
+        val sourceH = frameHeight.takeIf { it > 0 }?.toFloat() ?: canvas.height.toFloat()
+        val right = min(sourceW, (pockets.maxOfOrNull { it.x } ?: sourceW) + 35f)
         val top = max(0f, (pockets.minOfOrNull { it.y } ?: 0f) - 35f)
-        val bottom = min(
-            canvas.height.toFloat(),
-            (pockets.maxOfOrNull { it.y } ?: canvas.height.toFloat()) + 35f
-        )
+        val bottom = min(sourceH, (pockets.maxOfOrNull { it.y } ?: sourceH) + 35f)
 
         var distance = Float.POSITIVE_INFINITY
 
