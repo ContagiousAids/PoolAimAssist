@@ -37,8 +37,12 @@ class CaptureEngine(
         val metrics = DisplayMetrics()
         @Suppress("DEPRECATION")
         wm.defaultDisplay.getRealMetrics(metrics)
-        width = metrics.widthPixels
-        height = metrics.heightPixels
+        // Pool gameplay is landscape. A few devices/Android builds report the
+        // natural portrait dimensions here even while the display is rotated.
+        // Always create the projection surface in landscape so captured pixels
+        // use the same orientation as the game and pocket coordinates.
+        width = maxOf(metrics.widthPixels, metrics.heightPixels)
+        height = minOf(metrics.widthPixels, metrics.heightPixels)
         density = metrics.densityDpi
     }
 

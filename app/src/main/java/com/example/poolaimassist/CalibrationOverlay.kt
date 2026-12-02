@@ -4,10 +4,8 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
-import android.util.DisplayMetrics
 import android.view.MotionEvent
 import android.view.View
-import android.view.WindowManager
 
 class CalibrationOverlay(
     context: Context,
@@ -19,10 +17,6 @@ class CalibrationOverlay(
         "5/6: Tap BOTTOM-MIDDLE pocket", "6/6: Tap BOTTOM-LEFT pocket"
     )
     private val tapped = mutableListOf<Pt>()
-    private val metrics = DisplayMetrics().also {
-        @Suppress("DEPRECATION")
-        (context.getSystemService(Context.WINDOW_SERVICE) as WindowManager).defaultDisplay.getRealMetrics(it)
-    }
     private val dimPaint = Paint().apply { color = Color.argb(90, 0, 0, 0) }
     private val markerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.CYAN; style = Paint.Style.FILL
@@ -35,12 +29,8 @@ class CalibrationOverlay(
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), dimPaint)
-        val loc = IntArray(2)
-        getLocationOnScreen(loc)
         tapped.forEach { p ->
-            val x = p.x * metrics.widthPixels - loc[0]
-            val y = p.y * metrics.heightPixels - loc[1]
-            canvas.drawCircle(x, y, 17f, markerPaint)
+            canvas.drawCircle(p.x * width, p.y * height, 17f, markerPaint)
         }
         val label = if (tapped.size < labels.size) labels[tapped.size] else "Saved"
         canvas.drawRect(12f, 12f, width.coerceAtMost(850).toFloat(), 86f, textBgPaint)
@@ -49,8 +39,11 @@ class CalibrationOverlay(
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (event.action == MotionEvent.ACTION_DOWN && tapped.size < labels.size) {
-            val nx = (event.rawX / metrics.widthPixels.toFloat()).coerceIn(0f, 1f)
-            val ny = (event.rawY / metrics.heightPixels.toFloat()).coerceIn(0f, 1f)
+            if (width <= 0 || height <= 0) return true
+            // event.x/y and this view's dimensions share the same orientation.
+            // CalibrationStore later scales these normalized points to captured pixels.
+            val nx = (event.x / width.toFloat()).coerceIn(0f, 1f)
+            val ny = (event.y / height.toFloat()).coerceIn(0f, 1f)
             tapped.add(Pt(nx, ny))
             invalidate()
             if (tapped.size == labels.size) postDelayed({ onComplete(tapped.toList()) }, 250)
