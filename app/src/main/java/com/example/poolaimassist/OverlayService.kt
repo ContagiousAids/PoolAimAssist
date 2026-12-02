@@ -240,7 +240,7 @@ class OverlayService : Service() {
             runCatching { windowManager?.removeView(it) }
         }
         calibrationOverlay = null
-        overlayView?.setPockets(CalibrationStore.loadPockets(this))
+        overlayView?.setPockets(emptyList())
     }
 
     private fun createNotificationChannel() {
