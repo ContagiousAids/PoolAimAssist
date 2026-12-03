@@ -10,21 +10,18 @@ import android.os.HandlerThread
 import android.util.DisplayMetrics
 import android.view.WindowManager
 
-/**
- * Wraps MediaProjection + ImageReader to periodically grab a Bitmap of the screen.
- * Runs on its own background thread; capture is polled at [intervalMs] rather than
- * continuously, which is enough for a guideline overlay and much easier on battery/CPU
- * than processing every frame.
- */
 class CaptureEngine(
     private val context: Context,
     private val mediaProjection: MediaProjection,
-    private val intervalMs: Long = 200L, // ~5 fps
+    private val intervalMs: Long = 100L,
     private val onFrame: (Bitmap) -> Unit
 ) {
     private var virtualDisplay: VirtualDisplay? = null
     private var imageReader: ImageReader? = null
-    private val thread = HandlerThread("CaptureEngineThread").apply { start() }
+
+    private val thread =
+        HandlerThread("PoolAimCapture").apply { start() }
+
     private val handler = Handler(thread.looper)
     private var running = false
 
@@ -33,14 +30,14 @@ class CaptureEngine(
     private val density: Int
 
     init {
-        val wm = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        val wm =
+            context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+
         val metrics = DisplayMetrics()
+
         @Suppress("DEPRECATION")
         wm.defaultDisplay.getRealMetrics(metrics)
-        // Pool gameplay is landscape. A few devices/Android builds report the
-        // natural portrait dimensions here even while the display is rotated.
-        // Always create the projection surface in landscape so captured pixels
-        // use the same orientation as the game and pocket coordinates.
+
         width = maxOf(metrics.widthPixels, metrics.heightPixels)
         height = minOf(metrics.widthPixels, metrics.heightPixels)
         density = metrics.densityDpi
@@ -50,31 +47,44 @@ class CaptureEngine(
         if (running) return
         running = true
 
-        imageReader = ImageReader.newInstance(width, height, android.graphics.PixelFormat.RGBA_8888, 2)
-        virtualDisplay = mediaProjection.createVirtualDisplay(
-            "PoolAimAssistCapture",
-            width, height, density,
-            android.hardware.display.DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-            imageReader!!.surface,
-            null, handler
+        imageReader = ImageReader.newInstance(
+            width,
+            height,
+            android.graphics.PixelFormat.RGBA_8888,
+            3
         )
 
-        scheduleNextGrab()
+        virtualDisplay = mediaProjection.createVirtualDisplay(
+            "PoolAimAssistCapture",
+            width,
+            height,
+            density,
+            android.hardware.display.DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+            imageReader!!.surface,
+            null,
+            handler
+        )
+
+        scheduleNext()
     }
 
-    private fun scheduleNextGrab() {
+    private fun scheduleNext() {
         if (!running) return
+
         handler.postDelayed({
-            grabFrame()
-            scheduleNextGrab()
+            if (running) {
+                grabFrame()
+                scheduleNext()
+            }
         }, intervalMs)
     }
 
     private fun grabFrame() {
         val reader = imageReader ?: return
+
         val image = try {
             reader.acquireLatestImage()
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             null
         } ?: return
 
@@ -86,20 +96,27 @@ class CaptureEngine(
             val rowPadding = rowStride - pixelStride * width
 
             val padded = Bitmap.createBitmap(
-                width + rowPadding / pixelStride, height, Bitmap.Config.ARGB_8888
+                width + rowPadding / pixelStride,
+                height,
+                Bitmap.Config.ARGB_8888
             )
 
-            try {
-                padded.copyPixelsFromBuffer(buffer)
-                val cropped = Bitmap.createBitmap(padded, 0, 0, width, height)
-                onFrame(cropped)
-            } finally {
-                // The cropped frame is owned by onFrame.
-                // Always release the larger temporary bitmap.
-                if (!padded.isRecycled) padded.recycle()
+            padded.copyPixelsFromBuffer(buffer)
+
+            val cropped = Bitmap.createBitmap(
+                padded, 0, 0, width, height
+            )
+
+            // Android can return the original bitmap when no crop is needed.
+            // Do not recycle it before the processing callback owns it.
+            if (cropped !== padded && !padded.isRecycled) {
+                padded.recycle()
             }
-        } catch (e: Exception) {
-            // Swallow transient capture errors (e.g. during rotation) - next frame will retry.
+
+            onFrame(cropped)
+
+        } catch (_: Exception) {
+            // The next capture retries transient errors.
         } finally {
             image.close()
         }
@@ -109,7 +126,9 @@ class CaptureEngine(
         running = false
         handler.removeCallbacksAndMessages(null)
         virtualDisplay?.release()
+        virtualDisplay = null
         imageReader?.close()
+        imageReader = null
         thread.quitSafely()
     }
 }

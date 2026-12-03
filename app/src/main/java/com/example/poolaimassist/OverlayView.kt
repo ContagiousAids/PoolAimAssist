@@ -3,155 +3,224 @@ package com.example.poolaimassist
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.DashPathEffect
 import android.graphics.Paint
 import android.view.View
 import kotlin.math.max
 import kotlin.math.min
 
 class OverlayView(context: Context) : View(context) {
+    @Volatile private var targetCue: Ball? = null
+    @Volatile private var targetGuides: List<ShotGuide> = emptyList()
+    @Volatile private var targetPockets: List<Pt> = emptyList()
+    @Volatile private var detectedBallCount = 0
+    @Volatile private var frameWidth = 0
+    @Volatile private var frameHeight = 0
 
-    @Volatile
-    var cueBall: Ball? = null
+    private var drawnCue: Ball? = null
+    private var drawnGuides: List<ShotGuide> = emptyList()
+    private var drawnPockets: List<Pt> = emptyList()
 
-    @Volatile
-    var guides: List<ShotGuide> = emptyList()
+    @Volatile var showAlternatives = false
+        private set
+    @Volatile var showPockets = true
+        private set
 
-    @Volatile
-    var pocketPoints: List<Pt> = emptyList()
-
-    @Volatile
-    private var detectedBallCount = 0
-    private var frameWidth = 0
-    private var frameHeight = 0
-
-    private val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    private val mainLine = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.rgb(65, 235, 255)
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
+        strokeWidth = 5f
+        setShadowLayer(5f, 0f, 0f, Color.BLACK)
     }
-
+    private val objectLine = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        strokeWidth = 4f
+        setShadowLayer(4f, 0f, 0f, Color.BLACK)
+    }
+    private val altLine = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(155, 105, 190, 220)
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        strokeWidth = 3f
+        pathEffect = DashPathEffect(floatArrayOf(13f, 10f), 0f)
+    }
     private val ghostPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.CYAN
         style = Paint.Style.STROKE
-        strokeWidth = 4f
+        strokeWidth = 3.5f
+        setShadowLayer(5f, 0f, 0f, Color.BLACK)
     }
-
     private val pocketPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(170, 0, 220, 255)
+        color = Color.argb(210, 55, 225, 255)
         style = Paint.Style.STROKE
-        strokeWidth = 4f
+        strokeWidth = 3f
     }
-
     private val statusPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.WHITE
-        textSize = 27f
+        textSize = 24f
         setShadowLayer(5f, 1f, 1f, Color.BLACK)
     }
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
+        val sw = frameWidth.takeIf { it > 0 } ?: width
+        val sh = frameHeight.takeIf { it > 0 } ?: height
+        if (sw <= 0 || sh <= 0 || width <= 0 || height <= 0) return
 
-        val sourceW = frameWidth.takeIf { it > 0 } ?: width
-        val sourceH = frameHeight.takeIf { it > 0 } ?: height
-        if (sourceW <= 0 || sourceH <= 0 || width <= 0 || height <= 0) return
+        val cueTarget = targetCue
+        val guideTarget = targetGuides
+        val pocketTarget = targetPockets
+        val cue = blendBall(drawnCue, cueTarget, 0.30f)
+        val guides = blendGuides(drawnGuides, guideTarget, 0.30f)
+        val pockets = blendPoints(drawnPockets, pocketTarget, 0.30f)
 
-        // Fit the captured frame uniformly. Independent X/Y scaling distorted calibration.
-        val scale = min(width.toFloat() / sourceW, height.toFloat() / sourceH)
-        val offsetX = (width - sourceW * scale) / 2f
-        val offsetY = (height - sourceH * scale) / 2f
+        drawnCue = cue
+        drawnGuides = guides
+        drawnPockets = pockets
+
+        val moving = needsAnimation(cue, cueTarget) ||
+            needsGuideAnimation(guides, guideTarget) ||
+            needsPointAnimation(pockets, pocketTarget)
+
+        val scale = min(width.toFloat() / sw, height.toFloat() / sh)
+        val ox = (width - sw * scale) / 2f
+        val oy = (height - sh * scale) / 2f
+
         canvas.save()
-        canvas.translate(offsetX, offsetY)
+        canvas.translate(ox, oy)
         canvas.scale(scale, scale)
 
-        val pockets = pocketPoints
-        for (p in pockets) canvas.drawCircle(p.x, p.y, 22f, pocketPaint)
-        canvas.drawText("BALLS: $detectedBallCount  SHOTS: ${guides.size}", 24f, 42f, statusPaint)
-
-        val cue = cueBall
-        if (cue != null) {
-            ghostPaint.color = Color.CYAN
-            canvas.drawCircle(cue.center.x, cue.center.y, max(12f, cue.radiusPx * 1.5f), ghostPaint)
-
-            if (guides.isNotEmpty()) {
-                for (guide in guides.drop(1)) {
-                    val colour = visibleBallColour(guide.objectBall.color)
-                    linePaint.color = colour
-                    linePaint.alpha = 145
-                    linePaint.strokeWidth = 3.5f
-                    drawExtendedRay(canvas, cue.center, guide.ghostBallCenter, linePaint, pockets)
-                    drawExtendedRay(canvas, guide.objectBall.center, guide.pocket, linePaint, pockets)
-                }
-
-                val best = guides.first()
-                val bestColour = visibleBallColour(best.objectBall.color)
-                linePaint.color = bestColour
-                linePaint.alpha = 255
-                linePaint.strokeWidth = 7f
-                drawExtendedRay(canvas, cue.center, best.ghostBallCenter, linePaint, pockets)
-                drawExtendedRay(canvas, best.objectBall.center, best.pocket, linePaint, pockets)
-                ghostPaint.color = bestColour
-                canvas.drawCircle(best.ghostBallCenter.x, best.ghostBallCenter.y, best.objectBall.radiusPx, ghostPaint)
-            }
+        if (showPockets) {
+            pockets.forEach { canvas.drawCircle(it.x, it.y, 17f, pocketPaint) }
         }
+
+        canvas.drawText(
+            "BALLS $detectedBallCount  |  SHOTS ${guideTarget.size}",
+            24f, 38f, statusPaint
+        )
+
+        if (cue != null && guides.isNotEmpty()) {
+            if (showAlternatives) {
+                guides.drop(1).take(4).forEach { guide ->
+                    canvas.drawLine(
+                        cue.center.x, cue.center.y,
+                        guide.ghostBallCenter.x, guide.ghostBallCenter.y, altLine
+                    )
+                    canvas.drawLine(
+                        guide.objectBall.center.x, guide.objectBall.center.y,
+                        guide.pocket.x, guide.pocket.y, altLine
+                    )
+                }
+            }
+
+            val best = guides.first()
+            canvas.drawLine(
+                cue.center.x, cue.center.y,
+                best.ghostBallCenter.x, best.ghostBallCenter.y, mainLine
+            )
+            objectLine.color = visibleBallColour(best.objectBall.color)
+            canvas.drawLine(
+                best.objectBall.center.x, best.objectBall.center.y,
+                best.pocket.x, best.pocket.y, objectLine
+            )
+            canvas.drawCircle(
+                best.ghostBallCenter.x, best.ghostBallCenter.y,
+                max(10f, best.objectBall.radiusPx), ghostPaint
+            )
+        }
+
         canvas.restore()
+        if (moving) postInvalidateOnAnimation()
     }
 
-    /**
-     * Extends a line from start, through the supplied point, to the
-     * approximate calibrated table boundary.
-     */
-    private fun drawExtendedRay(
-        canvas: Canvas,
-        start: Pt,
-        through: Pt,
-        paint: Paint,
-        pockets: List<Pt>
-    ) {
-        val direction = (through - start).normalized()
-        if (direction.length() < 0.001f) return
-
-        val left = max(0f, (pockets.minOfOrNull { it.x } ?: 0f) - 35f)
-        val sourceW = frameWidth.takeIf { it > 0 }?.toFloat() ?: canvas.width.toFloat()
-        val sourceH = frameHeight.takeIf { it > 0 }?.toFloat() ?: canvas.height.toFloat()
-        val right = min(sourceW, (pockets.maxOfOrNull { it.x } ?: sourceW) + 35f)
-        val top = max(0f, (pockets.minOfOrNull { it.y } ?: 0f) - 35f)
-        val bottom = min(sourceH, (pockets.maxOfOrNull { it.y } ?: sourceH) + 35f)
-
-        var distance = Float.POSITIVE_INFINITY
-
-        if (direction.x > 0.0001f) {
-            distance = min(distance, (right - start.x) / direction.x)
-        } else if (direction.x < -0.0001f) {
-            distance = min(distance, (left - start.x) / direction.x)
-        }
-
-        if (direction.y > 0.0001f) {
-            distance = min(distance, (bottom - start.y) / direction.y)
-        } else if (direction.y < -0.0001f) {
-            distance = min(distance, (top - start.y) / direction.y)
-        }
-
-        if (!distance.isFinite() || distance <= 0f) return
-
-        val end = start + direction * distance
-
-        canvas.drawLine(
-            start.x,
-            start.y,
-            end.x,
-            end.y,
-            paint
+    private fun blendBall(old: Ball?, target: Ball?, a: Float): Ball? {
+        if (target == null) return null
+        if (old == null || old.isCueBall != target.isCueBall) return target
+        return target.copy(
+            center = blendPoint(old.center, target.center, a),
+            radiusPx = lerp(old.radiusPx, target.radiusPx, a)
         )
     }
 
-    /**
-     * Converts the sampled ball colour into a bright, visible line colour.
-     * Pale/white balls get cyan; very dark balls get purple.
-     */
-    private fun visibleBallColour(sampledColour: Int): Int {
-        if (sampledColour == -1) return Color.CYAN
+    private fun blendGuides(
+        old: List<ShotGuide>,
+        target: List<ShotGuide>,
+        a: Float
+    ): List<ShotGuide> {
+        if (target.isEmpty()) return emptyList()
+        return target.map { current ->
+            val previous = findMatchingGuide(old, current)
+                ?: return@map current
 
+            current.copy(
+                objectBall = blendBall(
+                    previous.objectBall, current.objectBall, a
+                ) ?: current.objectBall,
+                pocket = blendPoint(previous.pocket, current.pocket, a),
+                ghostBallCenter = blendPoint(
+                    previous.ghostBallCenter, current.ghostBallCenter, a
+                ),
+                cutAngleDeg = lerp(
+                    previous.cutAngleDeg, current.cutAngleDeg, a
+                )
+            )
+        }
+    }
+
+    private fun findMatchingGuide(
+        old: List<ShotGuide>,
+        current: ShotGuide
+    ): ShotGuide? {
+        val radius = current.objectBall.radiusPx
+        val ballLimit = maxOf(36f, radius * 3f)
+        val pocketLimit = maxOf(42f, radius * 3.5f)
+
+        return old.map { previous ->
+            val ballDistance =
+                (previous.objectBall.center - current.objectBall.center).length()
+            val pocketDistance = (previous.pocket - current.pocket).length()
+            Triple(previous, ballDistance, pocketDistance)
+        }.filter { (_, ballDistance, pocketDistance) ->
+            ballDistance <= ballLimit && pocketDistance <= pocketLimit
+        }.minByOrNull { (_, ballDistance, pocketDistance) ->
+            ballDistance + pocketDistance * 0.7f
+        }?.first
+    }
+
+    private fun blendPoints(old: List<Pt>, target: List<Pt>, a: Float): List<Pt> {
+        if (target.isEmpty()) return emptyList()
+        if (old.size != target.size) return target
+        return target.indices.map { blendPoint(old[it], target[it], a) }
+    }
+
+    private fun blendPoint(a: Pt, b: Pt, t: Float) =
+        Pt(lerp(a.x, b.x, t), lerp(a.y, b.y, t))
+
+    private fun lerp(a: Float, b: Float, t: Float) = a + (b - a) * t
+
+    private fun needsAnimation(a: Ball?, b: Ball?): Boolean {
+        if (a == null || b == null) return a != b
+        return (a.center - b.center).length() > 0.8f
+    }
+
+    private fun needsGuideAnimation(a: List<ShotGuide>, b: List<ShotGuide>): Boolean {
+        if (a.size != b.size) return true
+        return a.indices.any {
+            (a[it].ghostBallCenter - b[it].ghostBallCenter).length() > 0.8f ||
+                (a[it].objectBall.center - b[it].objectBall.center).length() > 0.8f
+        }
+    }
+
+    private fun needsPointAnimation(a: List<Pt>, b: List<Pt>): Boolean {
+        if (a.size != b.size) return true
+        return a.indices.any { (a[it] - b[it]).length() > 0.8f }
+    }
+
+    private fun visibleBallColour(colour: Int): Int {
         val hsv = FloatArray(3)
-        Color.colorToHSV(sampledColour, hsv)
-
+        Color.colorToHSV(colour, hsv)
         if (hsv[2] < 0.22f) {
             hsv[0] = 275f
             hsv[1] = 0.9f
@@ -164,8 +233,17 @@ class OverlayView(context: Context) : View(context) {
             hsv[1] = max(hsv[1], 0.75f)
             hsv[2] = max(hsv[2], 0.9f)
         }
-
         return Color.HSVToColor(255, hsv)
+    }
+
+    fun setShowAlternatives(show: Boolean) {
+        showAlternatives = show
+        postInvalidateOnAnimation()
+    }
+
+    fun setShowPockets(show: Boolean) {
+        showPockets = show
+        postInvalidateOnAnimation()
     }
 
     fun update(
@@ -175,18 +253,18 @@ class OverlayView(context: Context) : View(context) {
         sourceWidth: Int = 0,
         sourceHeight: Int = 0
     ) {
-        cueBall = cue
-        guides = newGuides
+        targetCue = cue
+        targetGuides = newGuides
         detectedBallCount = ballCount
         if (sourceWidth > 0 && sourceHeight > 0) {
             frameWidth = sourceWidth
             frameHeight = sourceHeight
         }
-        postInvalidate()
+        postInvalidateOnAnimation()
     }
 
     fun setPockets(newPockets: List<Pt>) {
-        pocketPoints = newPockets
-        postInvalidate()
+        targetPockets = newPockets
+        postInvalidateOnAnimation()
     }
 }

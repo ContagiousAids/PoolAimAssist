@@ -1,53 +1,100 @@
 package com.example.poolaimassist
 
 import kotlin.math.acos
-import kotlin.math.min
 import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.PI
+import kotlin.math.sqrt
 
-/**
- * Classic "ghost ball" aiming geometry:
- * to sink object ball B into pocket P, the cue ball must arrive at a point
- * (the "ghost ball" position) that is exactly one ball-diameter away from B,
- * along the line from P through B extended backwards.
- *
- * The cue ball is then aimed from its current position through that ghost-ball point.
- * The shot is only physically sane if the cut angle between
- * (cue -> ghost) and (ghost -> pocket, i.e. same direction as object ball travel)
- * is less than ~90 degrees (you cannot "pull" a ball, only push it).
- */
 object TrajectoryCalculator {
+    private const val MAX_CUT_ANGLE_DEG = 82f
+    private const val SAFETY_MARGIN = 2f
 
-    private const val MAX_CUT_ANGLE_DEG = 88f // beyond this the shot is not realistically makeable
+    fun computeShotGuides(
+        cueBall: Ball,
+        objectBalls: List<Ball>,
+        pockets: List<Pt>
+    ): List<ShotGuide> {
+        if (pockets.size != 6 || objectBalls.isEmpty()) return emptyList()
 
-    fun computeShotGuides(cueBall: Ball, objectBalls: List<Ball>, pockets: List<Pt>): List<ShotGuide> {
-        if (pockets.isEmpty()) return emptyList()
-        val ballDiameter = cueBall.radiusPx * 2f
+        val left = pockets.minOf { it.x }
+        val right = pockets.maxOf { it.x }
+        val top = pockets.minOf { it.y }
+        val bottom = pockets.maxOf { it.y }
 
-        val guides = mutableListOf<ShotGuide>()
+        val tableDiagonal = sqrt(
+            (right - left) * (right - left) +
+            (bottom - top) * (bottom - top)
+        ).coerceAtLeast(1f)
+
+        val guides = mutableListOf<Pair<Float, ShotGuide>>()
+
         for (obj in objectBalls) {
             for (pocket in pockets) {
-                val travelDir = (pocket - obj.center).normalized()
-                if (travelDir.length() < 0.01f) continue
+                val travel = pocket - obj.center
+                val travelLength = travel.length()
+                if (travelLength < 1f) continue
 
-                // Ghost ball sits one diameter behind the object ball, opposite the pocket direction.
-                val ghost = obj.center - (travelDir * ballDiameter)
+                val direction = travel.normalized()
+                val contactDistance = cueBall.radiusPx + obj.radiusPx
+                val ghost = obj.center - direction * contactDistance
+                val cueVector = ghost - cueBall.center
+                val cueDistance = cueVector.length()
+                if (cueDistance < 1f) continue
 
-                val cueToGhost = (ghost - cueBall.center).normalized()
-                val cutAngle = angleBetweenDeg(cueToGhost, travelDir)
+                val cueDirection = cueVector.normalized()
+                val angle = angleBetweenDeg(cueDirection, direction)
+                if (angle > MAX_CUT_ANGLE_DEG) continue
 
-                if (cutAngle <= MAX_CUT_ANGLE_DEG) {
-                    guides.add(ShotGuide(obj, pocket, ghost, cutAngle))
+                val cueBlockers = objectBalls.filter { it != obj }
+                if (!clearPath(cueBall.center, ghost, cueBlockers, cueBall.radiusPx)) {
+                    continue
                 }
+
+                val objectBlockers = objectBalls.filter { it != obj } + cueBall
+                if (!clearPath(obj.center, pocket, objectBlockers, obj.radiusPx)) {
+                    continue
+                }
+
+                val score = angle +
+                    (cueDistance / tableDiagonal) * 10f +
+                    (travelLength / tableDiagonal) * 3f
+
+                guides.add(score to ShotGuide(obj, pocket, ghost, angle))
             }
         }
-        // Easiest shots (smallest cut angle) first.
-        return guides.sortedBy { it.cutAngleDeg }
+
+        return guides.sortedBy { it.first }.map { it.second }
+    }
+
+    private fun clearPath(
+        start: Pt,
+        end: Pt,
+        blockers: List<Ball>,
+        movingRadius: Float
+    ): Boolean {
+        val dx = end.x - start.x
+        val dy = end.y - start.y
+        val lengthSquared = dx * dx + dy * dy
+        if (lengthSquared < 1f) return true
+
+        for (ball in blockers) {
+            val bx = ball.center.x - start.x
+            val by = ball.center.y - start.y
+            val t = ((bx * dx + by * dy) / lengthSquared).coerceIn(0f, 1f)
+            if (t < 0.045f || t > 0.965f) continue
+
+            val ox = ball.center.x - (start.x + dx * t)
+            val oy = ball.center.y - (start.y + dy * t)
+            val clearance = movingRadius + ball.radiusPx + SAFETY_MARGIN
+
+            if (ox * ox + oy * oy < clearance * clearance) return false
+        }
+        return true
     }
 
     private fun angleBetweenDeg(a: Pt, b: Pt): Float {
         val dot = (a.x * b.x + a.y * b.y).toDouble()
-        val clamped = min(1.0, max(-1.0, dot))
-        return (acos(clamped) * 180.0 / PI).toFloat()
+        return (acos(dot.coerceIn(-1.0, 1.0)) * 180.0 / PI).toFloat()
     }
 }
