@@ -85,12 +85,19 @@ class CaptureEngine(
             val rowStride = plane.rowStride
             val rowPadding = rowStride - pixelStride * width
 
-            val bitmap = Bitmap.createBitmap(
+            val padded = Bitmap.createBitmap(
                 width + rowPadding / pixelStride, height, Bitmap.Config.ARGB_8888
             )
-            bitmap.copyPixelsFromBuffer(buffer)
-            val cropped = Bitmap.createBitmap(bitmap, 0, 0, width, height)
-            onFrame(cropped)
+
+            try {
+                padded.copyPixelsFromBuffer(buffer)
+                val cropped = Bitmap.createBitmap(padded, 0, 0, width, height)
+                onFrame(cropped)
+            } finally {
+                // The cropped frame is owned by onFrame.
+                // Always release the larger temporary bitmap.
+                if (!padded.isRecycled) padded.recycle()
+            }
         } catch (e: Exception) {
             // Swallow transient capture errors (e.g. during rotation) - next frame will retry.
         } finally {

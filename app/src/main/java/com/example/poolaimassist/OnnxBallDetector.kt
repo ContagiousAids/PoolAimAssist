@@ -40,8 +40,6 @@ class OnnxBallDetector(context: Context) : AutoCloseable {
     }
 
     fun detectBalls(bitmap: Bitmap, pockets: List<Pt>): List<Ball> {
-        if (pockets.size != 6) return emptyList()
-
         val scale = min(size.toFloat() / bitmap.width, size.toFloat() / bitmap.height)
         val rw = (bitmap.width * scale).toInt().coerceAtLeast(1)
         val rh = (bitmap.height * scale).toInt().coerceAtLeast(1)
@@ -76,13 +74,27 @@ class OnnxBallDetector(context: Context) : AutoCloseable {
                     val output = result[0] as OnnxTensor
                     val values = output.value as Array<Array<FloatArray>>
                     val ch = values[0]
-                    // Five model classes: Black, Cue, Dot, Solid, Striped.
-                    if (ch.size < 9) return emptyList()
+                    // Actual exp02 model: Black, Cue, Solid, Striped.
+                    // Four classes + four box coordinates = eight channels.
+                    if (ch.size < 8) return emptyList()
 
-                    val left = pockets.minOf { it.x }
-                    val right = pockets.maxOf { it.x }
-                    val top = pockets.minOf { it.y }
-                    val bottom = pockets.maxOf { it.y }
+                    val left: Float
+                    val right: Float
+                    val top: Float
+                    val bottom: Float
+
+                    if (pockets.size == 6) {
+                        left = pockets.minOf { it.x }
+                        right = pockets.maxOf { it.x }
+                        top = pockets.minOf { it.y }
+                        bottom = pockets.maxOf { it.y }
+                    } else {
+                        left = bitmap.width * 0.12f
+                        right = bitmap.width * 0.88f
+                        top = bitmap.height * 0.10f
+                        bottom = bitmap.height * 0.99f
+                    }
+
                     val mx = (right - left) * 0.08f
                     val my = (bottom - top) * 0.08f
                     val boxes = ArrayList<Box>()
@@ -90,14 +102,14 @@ class OnnxBallDetector(context: Context) : AutoCloseable {
                     for (i in ch[0].indices) {
                         var cls = -1
                         var conf = 0f
-                        for (c in 4..8) {
+                        for (c in 4..7) {
                             if (ch[c][i] > conf) {
                                 conf = ch[c][i]
                                 cls = c - 4
                             }
                         }
-                        // Ignore decorative rail dots (class 2).
-                        if (conf < 0.12f || cls < 0 || cls == 2) continue
+                        // Class 2 is SOLID, not a rail dot.
+                        if (conf < 0.12f || cls < 0) continue
 
                         val cx = ch[0][i]
                         val cy = ch[1][i]

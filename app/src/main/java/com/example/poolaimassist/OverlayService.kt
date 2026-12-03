@@ -34,7 +34,8 @@ class OverlayService : Service() {
     private var calibrationOverlay: CalibrationOverlay? = null
     private var windowManager: WindowManager? = null
     private var detector: OnnxBallDetector? = null
-    private val ballStabilizer = BallStabilizer()
+    private val ballStabilizer = BallStabilizer(500L)
+    private var stableAutoPockets: List<Pt> = emptyList()
     private var calibrating = false
     private var started = false
 
@@ -129,8 +130,42 @@ class OverlayService : Service() {
         try {
             if (calibrating) return
 
-            val savedPockets = CalibrationStore.loadPockets(this, bitmap.width, bitmap.height)
-            val pockets = if (savedPockets.size == 6) savedPockets else AutoPocketDetector.detect(bitmap)
+            val savedPockets = CalibrationStore.loadPockets(
+                this, bitmap.width, bitmap.height
+            )
+
+            val pockets = if (savedPockets.size == 6) {
+                stableAutoPockets = savedPockets
+                savedPockets
+            } else {
+                val detected = AutoPocketDetector.detect(bitmap)
+
+                if (detected.size == 6) {
+                    if (stableAutoPockets.size != 6) {
+                        stableAutoPockets = detected
+                    } else {
+                        val old = stableAutoPockets
+                        val shift = detected.indices.map { i ->
+                            (detected[i] - old[i]).length()
+                        }.average().toFloat()
+
+                        if (shift < maxOf(bitmap.width, bitmap.height) * 0.06f) {
+                            stableAutoPockets = detected.indices.map { i ->
+                                Pt(
+                                    old[i].x * 0.80f + detected[i].x * 0.20f,
+                                    old[i].y * 0.80f + detected[i].y * 0.20f
+                                )
+                            }
+                        }
+                    }
+                    stableAutoPockets
+                } else if (stableAutoPockets.size == 6) {
+                    stableAutoPockets
+                } else {
+                    AutoPocketDetector.fallback(bitmap)
+                }
+            }
+
             val rawBalls = detector?.detectBalls(bitmap, pockets).orEmpty()
             val balls = ballStabilizer.update(rawBalls)
             val cue = balls.firstOrNull { it.isCueBall }
@@ -235,6 +270,7 @@ class OverlayService : Service() {
 
     private fun stopCalibration() {
         ballStabilizer.clear()
+        stableAutoPockets = emptyList()
         calibrating = false
         calibrationOverlay?.let {
             runCatching { windowManager?.removeView(it) }

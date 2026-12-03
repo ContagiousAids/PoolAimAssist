@@ -14,7 +14,7 @@ object AutoPocketDetector {
         val step = (minOf(w, h) / 360).coerceAtLeast(2)
         val xStart = (w * 0.12f).toInt()
         val xEnd = (w * 0.88f).toInt()
-        val yStart = (h * 0.20f).toInt()
+        val yStart = (h * 0.10f).toInt()
         val yEnd = (h * 0.99f).toInt()
 
         var y = yStart
@@ -58,6 +58,21 @@ object AutoPocketDetector {
         return listOf(
             Pt(pocketLeft, pocketTop), Pt(middleX, pocketTop), Pt(pocketRight, pocketTop),
             Pt(pocketRight, pocketBottom), Pt(middleX, pocketBottom), Pt(pocketLeft, pocketBottom)
+        )
+    }
+
+    // Fallback proportions for the landscape 8 Ball Pool screen.
+    // These are used only when automatic felt detection fails.
+    fun fallback(bitmap: Bitmap): List<Pt> {
+        val left = bitmap.width * 0.178f
+        val middle = bitmap.width * 0.5f
+        val right = bitmap.width * 0.822f
+        val top = bitmap.height * 0.205f
+        val bottom = bitmap.height * 0.952f
+
+        return listOf(
+            Pt(left, top), Pt(middle, top), Pt(right, top),
+            Pt(right, bottom), Pt(middle, bottom), Pt(left, bottom)
         )
     }
 }
