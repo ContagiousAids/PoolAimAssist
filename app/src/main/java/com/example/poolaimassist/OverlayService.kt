@@ -34,8 +34,14 @@ class OverlayService : Service() {
     private var calibrationOverlay: CalibrationOverlay? = null
     private var windowManager: WindowManager? = null
     private var detector: OnnxBallDetector? = null
-    private val ballStabilizer = BallStabilizer(500L)
+    private val ballStabilizer = BallStabilizer(1100L)
     private var stableAutoPockets: List<Pt> = emptyList()
+
+    // Preserve the last valid shot through temporary detection dropouts.
+    private var lastGoodCue: Ball? = null
+    private var lastGoodGuides: List<ShotGuide> = emptyList()
+    private var lastGoodGuideTime = 0L
+
     private var calibrating = false
     private var started = false
 
@@ -168,17 +174,49 @@ class OverlayService : Service() {
 
             val rawBalls = detector?.detectBalls(bitmap, pockets).orEmpty()
             val balls = ballStabilizer.update(rawBalls)
-            val cue = balls.firstOrNull { it.isCueBall }
+            val detectedCue = balls.firstOrNull { it.isCueBall }
             val objectBalls = balls.filterNot { it.isCueBall }
 
-            val guides = if (cue != null && pockets.size == 6) {
-                TrajectoryCalculator.computeShotGuides(cue, objectBalls, pockets)
-            } else {
-                emptyList()
+            val calculatedGuides =
+                if (detectedCue != null && pockets.size == 6) {
+                    TrajectoryCalculator.computeShotGuides(
+                        detectedCue, objectBalls, pockets
+                    )
+                } else {
+                    emptyList()
+                }
+
+            val now = android.os.SystemClock.uptimeMillis()
+
+            // Save only complete, valid aiming solutions.
+            if (detectedCue != null && calculatedGuides.isNotEmpty()) {
+                lastGoodCue = detectedCue
+                lastGoodGuides = calculatedGuides
+                lastGoodGuideTime = now
+            }
+
+            // Bridge short detection dropouts instead of clearing the overlay.
+            val keepPrevious =
+                lastGoodGuides.isNotEmpty() &&
+                now - lastGoodGuideTime <= 1100L
+
+            val displayCue =
+                detectedCue ?: if (keepPrevious) lastGoodCue else null
+
+            val displayGuides = when {
+                calculatedGuides.isNotEmpty() -> calculatedGuides
+                keepPrevious -> lastGoodGuides
+                else -> emptyList()
             }
 
             overlayView?.setPockets(pockets)
-            overlayView?.update(cue, guides, balls.size, bitmap.width, bitmap.height)
+            overlayView?.update(
+                displayCue,
+                displayGuides,
+                balls.size,
+                bitmap.width,
+                bitmap.height
+            )
         } finally {
             if (!bitmap.isRecycled) bitmap.recycle()
         }
@@ -271,6 +309,9 @@ class OverlayService : Service() {
     private fun stopCalibration() {
         ballStabilizer.clear()
         stableAutoPockets = emptyList()
+        lastGoodCue = null
+        lastGoodGuides = emptyList()
+        lastGoodGuideTime = 0L
         calibrating = false
         calibrationOverlay?.let {
             runCatching { windowManager?.removeView(it) }
