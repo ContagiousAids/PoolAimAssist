@@ -2,7 +2,7 @@ name: Build PoolAimAssist APK
 
 on:
   push:
-    branches: [main]
+    branches: [main, "rebuild/**"]
   workflow_dispatch:
 
 permissions:

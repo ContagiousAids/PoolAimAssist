@@ -34,7 +34,7 @@ class OverlayService : Service() {
     private var calibrationOverlay: CalibrationOverlay? = null
     private var windowManager: WindowManager? = null
     private var detector: OnnxBallDetector? = null
-    private val ballStabilizer = BallStabilizer(300L)
+    private val ballStabilizer = BallStabilizer(650L)
     private var stableAutoPockets: List<Pt> = emptyList()
 
     // Preserve the last valid shot through temporary detection dropouts.
@@ -111,7 +111,7 @@ class OverlayService : Service() {
             val projection = mediaProjection
                 ?: throw IllegalStateException("Screen capture session disappeared.")
 
-            captureEngine = CaptureEngine(this, projection, intervalMs = 100L) { bitmap ->
+            captureEngine = CaptureEngine(this, projection, intervalMs = 55L) { bitmap ->
                 try {
                     processFrame(bitmap)
                 } catch (_: Exception) {
@@ -205,7 +205,7 @@ class OverlayService : Service() {
             // Bridge short detection dropouts instead of clearing the overlay.
             val keepPrevious =
                 lastGoodGuides.isNotEmpty() &&
-                now - lastGoodGuideTime <= 350L
+                now - lastGoodGuideTime <= 700L
 
             val displayCue =
                 detectedCue ?: if (keepPrevious) lastGoodCue else null

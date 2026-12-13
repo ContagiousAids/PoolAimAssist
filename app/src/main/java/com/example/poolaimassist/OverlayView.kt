@@ -97,7 +97,7 @@ class OverlayView(context: Context) : View(context) {
         }
 
         canvas.drawText(
-            "BALLS $detectedBallCount  |  SHOTS ${guideTarget.size}",
+            "BALLS $detectedBallCount  |  ${if (cueTarget != null) "CUE OK" else "FINDING CUE"}  |  SHOTS ${guideTarget.size}",
             24f, 38f, statusPaint
         )
 

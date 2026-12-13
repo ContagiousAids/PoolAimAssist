@@ -1,14 +1,21 @@
 package com.example.poolaimassist
 
 import kotlin.math.acos
-import kotlin.math.max
-import kotlin.math.min
 import kotlin.math.PI
 import kotlin.math.sqrt
 
+/**
+ * Ghost-ball shot planner.
+ *
+ * Clear lanes rank first, but obstructed lanes are penalised rather than
+ * discarded. That way the guide overlay still has a useful aiming candidate
+ * when every direct route is partly blocked by another ball.
+ */
 object TrajectoryCalculator {
-    private const val MAX_CUT_ANGLE_DEG = 82f
+    private const val MAX_CUT_ANGLE_DEG = 155f
     private const val SAFETY_MARGIN = 2f
+    private const val BLOCKED_PATH_PENALTY = 78f
+    private const val MAX_GUIDES = 18
 
     fun computeShotGuides(
         cueBall: Ball,
@@ -21,63 +28,78 @@ object TrajectoryCalculator {
         val right = pockets.maxOf { it.x }
         val top = pockets.minOf { it.y }
         val bottom = pockets.maxOf { it.y }
-
         val tableDiagonal = sqrt(
             (right - left) * (right - left) +
-            (bottom - top) * (bottom - top)
+                (bottom - top) * (bottom - top)
         ).coerceAtLeast(1f)
 
-        val guides = mutableListOf<Pair<Float, ShotGuide>>()
+        val candidates = ArrayList<Pair<Float, ShotGuide>>()
 
         for (obj in objectBalls) {
-            for (pocket in pockets) {
-                val travel = pocket - obj.center
-                val travelLength = travel.length()
-                if (travelLength < 1f) continue
+            if (obj.center.x < left - obj.radiusPx * 2f ||
+                obj.center.x > right + obj.radiusPx * 2f ||
+                obj.center.y < top - obj.radiusPx * 2f ||
+                obj.center.y > bottom + obj.radiusPx * 2f
+            ) continue
 
-                val direction = travel.normalized()
+            for (pocket in pockets) {
+                val objectToPocket = pocket - obj.center
+                val objectDistance = objectToPocket.length()
+                if (objectDistance < 1f) continue
+
+                val objectDirection = objectToPocket.normalized()
                 val contactDistance = cueBall.radiusPx + obj.radiusPx
-                val ghost = obj.center - direction * contactDistance
-                val cueVector = ghost - cueBall.center
-                val cueDistance = cueVector.length()
+                val ghost = obj.center - objectDirection * contactDistance
+                val cueToGhost = ghost - cueBall.center
+                val cueDistance = cueToGhost.length()
                 if (cueDistance < 1f) continue
 
-                val cueDirection = cueVector.normalized()
-                val angle = angleBetweenDeg(cueDirection, direction)
-                if (angle > MAX_CUT_ANGLE_DEG) continue
+                val cutAngle = angleBetweenDeg(cueToGhost.normalized(), objectDirection)
+                if (cutAngle > MAX_CUT_ANGLE_DEG) continue
 
-                val cueBlockers = objectBalls.filter { it != obj }
-                if (!clearPath(cueBall.center, ghost, cueBlockers, cueBall.radiusPx)) {
-                    continue
-                }
+                val otherObjects = objectBalls.filter { it != obj }
+                val cueBlockers = countBlocked(
+                    cueBall.center, ghost, otherObjects, cueBall.radiusPx
+                )
+                val objectBlockers = countBlocked(
+                    obj.center, pocket, otherObjects + cueBall, obj.radiusPx
+                )
 
-                val objectBlockers = objectBalls.filter { it != obj } + cueBall
-                if (!clearPath(obj.center, pocket, objectBlockers, obj.radiusPx)) {
-                    continue
-                }
-
-                val score = angle +
+                val score =
+                    cutAngle * 1.25f +
                     (cueDistance / tableDiagonal) * 10f +
-                    (travelLength / tableDiagonal) * 3f
+                    (objectDistance / tableDiagonal) * 3f +
+                    (cueBlockers + objectBlockers) * BLOCKED_PATH_PENALTY
 
-                guides.add(score to ShotGuide(obj, pocket, ghost, angle))
+                candidates.add(score to ShotGuide(obj, pocket, ghost, cutAngle))
             }
         }
 
-        return guides.sortedBy { it.first }.map { it.second }
+        return candidates
+            .sortedBy { it.first }
+            .distinctBy { candidate ->
+                val guide = candidate.second
+                "${(guide.objectBall.center.x / 12f).toInt()}:" +
+                    "${(guide.objectBall.center.y / 12f).toInt()}:" +
+                    "${(guide.pocket.x / 12f).toInt()}:" +
+                    "${(guide.pocket.y / 12f).toInt()}"
+            }
+            .take(MAX_GUIDES)
+            .map { it.second }
     }
 
-    private fun clearPath(
+    private fun countBlocked(
         start: Pt,
         end: Pt,
         blockers: List<Ball>,
         movingRadius: Float
-    ): Boolean {
+    ): Int {
         val dx = end.x - start.x
         val dy = end.y - start.y
         val lengthSquared = dx * dx + dy * dy
-        if (lengthSquared < 1f) return true
+        if (lengthSquared < 1f) return 0
 
+        var count = 0
         for (ball in blockers) {
             val bx = ball.center.x - start.x
             val by = ball.center.y - start.y
@@ -87,10 +109,9 @@ object TrajectoryCalculator {
             val ox = ball.center.x - (start.x + dx * t)
             val oy = ball.center.y - (start.y + dy * t)
             val clearance = movingRadius + ball.radiusPx + SAFETY_MARGIN
-
-            if (ox * ox + oy * oy < clearance * clearance) return false
+            if (ox * ox + oy * oy < clearance * clearance) count++
         }
-        return true
+        return count
     }
 
     private fun angleBetweenDeg(a: Pt, b: Pt): Float {
