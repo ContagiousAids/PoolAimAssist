@@ -216,13 +216,22 @@ class OverlayService : Service() {
                 else -> emptyList()
             }
 
+            val aimDirection = if (detectedCue != null) {
+                CueAimDetector.detect(bitmap, detectedCue, balls)
+            } else null
+            val predictions = if (detectedCue != null && aimDirection != null) {
+                BallMotionSimulator.simulate(detectedCue, objectBalls, pockets, aimDirection)
+            } else emptyList()
+
             overlayView?.setPockets(pockets)
             overlayView?.update(
                 displayCue,
                 displayGuides,
                 balls.size,
                 bitmap.width,
-                bitmap.height
+                bitmap.height,
+                aimDirection,
+                predictions
             )
         } finally {
             if (!bitmap.isRecycled) bitmap.recycle()

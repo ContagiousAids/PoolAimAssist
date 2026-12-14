@@ -24,3 +24,13 @@ data class ShotGuide(
     val ghostBallCenter: Pt,
     val cutAngleDeg: Float
 )
+
+
+/** Estimated path and resting position for one ball after the current aim. */
+data class PredictedBallPath(
+    val points: List<Pt>,
+    val finalCenter: Pt,
+    val pocketed: Boolean,
+    val color: Int,
+    val isCueBall: Boolean
+)

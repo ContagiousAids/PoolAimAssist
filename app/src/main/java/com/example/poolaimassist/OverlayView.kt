@@ -13,6 +13,8 @@ class OverlayView(context: Context) : View(context) {
     @Volatile private var targetCue: Ball? = null
     @Volatile private var targetGuides: List<ShotGuide> = emptyList()
     @Volatile private var targetPockets: List<Pt> = emptyList()
+    @Volatile private var targetAimDirection: Pt? = null
+    @Volatile private var targetPredictions: List<PredictedBallPath> = emptyList()
     @Volatile private var detectedBallCount = 0
     @Volatile private var frameWidth = 0
     @Volatile private var frameHeight = 0
@@ -63,6 +65,24 @@ class OverlayView(context: Context) : View(context) {
         strokeWidth = 5f
         setShadowLayer(6f, 0f, 0f, Color.BLACK)
     }
+    private val aimRayPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.rgb(70, 255, 245)
+        style = Paint.Style.STROKE
+        strokeWidth = 4.5f
+        strokeCap = Paint.Cap.ROUND
+        setShadowLayer(6f, 0f, 0f, Color.BLACK)
+    }
+    private val predictedPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 3.2f
+        strokeCap = Paint.Cap.ROUND
+        setShadowLayer(4f, 0f, 0f, Color.BLACK)
+    }
+    private val finalPositionPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 2.8f
+        color = Color.WHITE
+    }
     private val statusPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.WHITE
         textSize = 24f
@@ -78,6 +98,8 @@ class OverlayView(context: Context) : View(context) {
         val cueTarget = targetCue
         val guideTarget = targetGuides
         val pocketTarget = targetPockets
+        val aimDirection = targetAimDirection
+        val predictions = targetPredictions
         val cue = blendBall(drawnCue, cueTarget, 0.30f)
         val guides = blendGuides(drawnGuides, guideTarget, 0.30f)
         val pockets = blendPoints(drawnPockets, pocketTarget, 0.30f)
@@ -125,26 +147,33 @@ class OverlayView(context: Context) : View(context) {
             24f, 38f, statusPaint
         )
 
-        if (cue != null && alignedGuides.isNotEmpty()) {
-            if (showAlternatives) {
-                alignedGuides.drop(1).take(4).forEach { guide ->
-                    drawCuePath(canvas, cue, guide.ghostBallCenter, altLine)
-                    drawObjectPath(canvas, guide.objectBall, guide.pocket, altLine)
-                }
+        if (cue != null && aimDirection != null) {
+            drawAimRay(canvas, cue, aimDirection, pockets, sw, sh)
+        }
+
+        // Each detected ball gets its own projected trail and resting-position ring.
+        predictions.forEach { prediction ->
+            predictedPaint.color = if (prediction.isCueBall) Color.WHITE else visibleBallColour(prediction.color)
+            for (index in 0 until prediction.points.lastIndex) {
+                val from = prediction.points[index]
+                val to = prediction.points[index + 1]
+                canvas.drawLine(from.x, from.y, to.x, to.y, predictedPaint)
             }
+            if (!prediction.pocketed) {
+                finalPositionPaint.color = predictedPaint.color
+                canvas.drawCircle(
+                    prediction.finalCenter.x, prediction.finalCenter.y,
+                    max(7f, (cue?.radiusPx ?: 10f) * 0.65f), finalPositionPaint
+                )
+            }
+        }
 
-            val best = alignedGuides.first()
-            drawCuePath(canvas, cue, best.ghostBallCenter, mainLine)
-
-            objectLine.color = visibleBallColour(best.objectBall.color)
-            drawObjectPath(canvas, best.objectBall, best.pocket, objectLine)
-
-            // Highlight the exact pocket used by the selected shot.
-            canvas.drawCircle(best.pocket.x, best.pocket.y, 25f, selectedPocketPaint)
-            canvas.drawCircle(
-                best.ghostBallCenter.x, best.ghostBallCenter.y,
-                max(8f, cue.radiusPx), ghostPaint
-            )
+        // Keep calculator-selected routes optional, rather than letting them replace the real cue aim.
+        if (showAlternatives && cue != null && guides.isNotEmpty()) {
+            guides.take(4).forEach { guide ->
+                canvas.drawLine(cue.center.x, cue.center.y, guide.ghostBallCenter.x, guide.ghostBallCenter.y, altLine)
+                canvas.drawLine(guide.objectBall.center.x, guide.objectBall.center.y, guide.pocket.x, guide.pocket.y, altLine)
+            }
         }
 
         canvas.restore()
@@ -195,6 +224,23 @@ class OverlayView(context: Context) : View(context) {
         val start = ball.center + direction * ballInset
         val end = pocket - direction * pocketInset
         canvas.drawLine(start.x, start.y, end.x, end.y, paint)
+    }
+
+    private fun drawAimRay(canvas: Canvas, cue: Ball, input: Pt, pockets: List<Pt>, sourceWidth: Int, sourceHeight: Int) {
+        val direction = input.normalized()
+        val left = if (pockets.size == 6) pockets.minOf { it.x } else 0f
+        val right = if (pockets.size == 6) pockets.maxOf { it.x } else sourceWidth.toFloat()
+        val top = if (pockets.size == 6) pockets.minOf { it.y } else 0f
+        val bottom = if (pockets.size == 6) pockets.maxOf { it.y } else sourceHeight.toFloat()
+        var distance = Float.POSITIVE_INFINITY
+        if (direction.x > 0.0001f) distance = min(distance, (right - cue.center.x) / direction.x)
+        if (direction.x < -0.0001f) distance = min(distance, (left - cue.center.x) / direction.x)
+        if (direction.y > 0.0001f) distance = min(distance, (bottom - cue.center.y) / direction.y)
+        if (direction.y < -0.0001f) distance = min(distance, (top - cue.center.y) / direction.y)
+        if (!distance.isFinite() || distance <= cue.radiusPx) return
+        val from = cue.center + direction * cue.radiusPx
+        val to = cue.center + direction * distance
+        canvas.drawLine(from.x, from.y, to.x, to.y, aimRayPaint)
     }
 
     private fun blendBall(old: Ball?, target: Ball?, a: Float): Ball? {
@@ -313,10 +359,14 @@ class OverlayView(context: Context) : View(context) {
         newGuides: List<ShotGuide>,
         ballCount: Int = 0,
         sourceWidth: Int = 0,
-        sourceHeight: Int = 0
+        sourceHeight: Int = 0,
+        aimDirection: Pt? = null,
+        predictions: List<PredictedBallPath> = emptyList()
     ) {
         targetCue = cue
         targetGuides = newGuides
+        targetAimDirection = aimDirection
+        targetPredictions = predictions
         detectedBallCount = ballCount
         if (sourceWidth > 0 && sourceHeight > 0) {
             frameWidth = sourceWidth
