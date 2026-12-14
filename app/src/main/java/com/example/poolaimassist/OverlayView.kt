@@ -104,35 +104,70 @@ class OverlayView(context: Context) : View(context) {
         if (cue != null && guides.isNotEmpty()) {
             if (showAlternatives) {
                 guides.drop(1).take(4).forEach { guide ->
-                    canvas.drawLine(
-                        cue.center.x, cue.center.y,
-                        guide.ghostBallCenter.x, guide.ghostBallCenter.y, altLine
-                    )
-                    canvas.drawLine(
-                        guide.objectBall.center.x, guide.objectBall.center.y,
-                        guide.pocket.x, guide.pocket.y, altLine
-                    )
+                    drawCuePath(canvas, cue, guide.ghostBallCenter, altLine)
                 }
             }
 
             val best = guides.first()
-            canvas.drawLine(
-                cue.center.x, cue.center.y,
-                best.ghostBallCenter.x, best.ghostBallCenter.y, mainLine
-            )
+            drawCuePath(canvas, cue, best.ghostBallCenter, mainLine)
+
             objectLine.color = visibleBallColour(best.objectBall.color)
-            canvas.drawLine(
-                best.objectBall.center.x, best.objectBall.center.y,
-                best.pocket.x, best.pocket.y, objectLine
-            )
+            drawObjectPath(canvas, best.objectBall, best.pocket, objectLine)
+
             canvas.drawCircle(
                 best.ghostBallCenter.x, best.ghostBallCenter.y,
-                max(10f, best.objectBall.radiusPx), ghostPaint
+                max(8f, cue.radiusPx), ghostPaint
             )
         }
 
         canvas.restore()
         if (moving) postInvalidateOnAnimation()
+    }
+
+    /**
+     * Draw from the cue-ball's front edge to the ghost cue-ball's near edge.
+     * ghostCenter is the desired cue-ball CENTRE at impact.
+     */
+    private fun drawCuePath(
+        canvas: Canvas,
+        cue: Ball,
+        ghostCenter: Pt,
+        paint: Paint
+    ) {
+        val delta = ghostCenter - cue.center
+        val distance = delta.length()
+        if (distance <= 1f) return
+
+        val direction = delta * (1f / distance)
+        val radius = cue.radiusPx.coerceAtLeast(0f)
+        if (distance <= radius * 2f) return
+
+        val start = cue.center + direction * radius
+        val end = ghostCenter - direction * radius
+        canvas.drawLine(start.x, start.y, end.x, end.y, paint)
+    }
+
+    /**
+     * Draw from the object-ball edge and stop at the pocket mouth.
+     */
+    private fun drawObjectPath(
+        canvas: Canvas,
+        ball: Ball,
+        pocket: Pt,
+        paint: Paint
+    ) {
+        val delta = pocket - ball.center
+        val distance = delta.length()
+        if (distance <= 1f) return
+
+        val direction = delta * (1f / distance)
+        val ballInset = ball.radiusPx.coerceAtLeast(0f)
+        val pocketInset = min(ball.radiusPx * 1.25f, distance * 0.35f)
+        if (distance <= ballInset + pocketInset) return
+
+        val start = ball.center + direction * ballInset
+        val end = pocket - direction * pocketInset
+        canvas.drawLine(start.x, start.y, end.x, end.y, paint)
     }
 
     private fun blendBall(old: Ball?, target: Ball?, a: Float): Ball? {
