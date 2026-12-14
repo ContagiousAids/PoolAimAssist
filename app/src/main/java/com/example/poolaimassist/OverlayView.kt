@@ -57,6 +57,12 @@ class OverlayView(context: Context) : View(context) {
         style = Paint.Style.STROKE
         strokeWidth = 3f
     }
+    private val selectedPocketPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.rgb(120, 255, 150)
+        style = Paint.Style.STROKE
+        strokeWidth = 5f
+        setShadowLayer(6f, 0f, 0f, Color.BLACK)
+    }
     private val statusPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.WHITE
         textSize = 24f
@@ -75,6 +81,24 @@ class OverlayView(context: Context) : View(context) {
         val cue = blendBall(drawnCue, cueTarget, 0.30f)
         val guides = blendGuides(drawnGuides, guideTarget, 0.30f)
         val pockets = blendPoints(drawnPockets, pocketTarget, 0.30f)
+
+        // Snap every rendered shot to the same six pocket markers drawn above.
+        // Recompute the ghost-ball contact point from that exact pocket so the
+        // cue path and object path cannot use different pocket coordinates.
+        val alignedGuides = if (cue != null && pockets.size == 6) {
+            guides.map { guide ->
+                val pocket = pockets.minByOrNull { (it - guide.pocket).length() }
+                    ?: guide.pocket
+                val direction = (pocket - guide.objectBall.center).normalized()
+                val contactDistance = cue.radiusPx + guide.objectBall.radiusPx
+                guide.copy(
+                    pocket = pocket,
+                    ghostBallCenter = guide.objectBall.center - direction * contactDistance
+                )
+            }
+        } else {
+            guides
+        }
 
         drawnCue = cue
         drawnGuides = guides
@@ -101,19 +125,22 @@ class OverlayView(context: Context) : View(context) {
             24f, 38f, statusPaint
         )
 
-        if (cue != null && guides.isNotEmpty()) {
+        if (cue != null && alignedGuides.isNotEmpty()) {
             if (showAlternatives) {
-                guides.drop(1).take(4).forEach { guide ->
+                alignedGuides.drop(1).take(4).forEach { guide ->
                     drawCuePath(canvas, cue, guide.ghostBallCenter, altLine)
+                    drawObjectPath(canvas, guide.objectBall, guide.pocket, altLine)
                 }
             }
 
-            val best = guides.first()
+            val best = alignedGuides.first()
             drawCuePath(canvas, cue, best.ghostBallCenter, mainLine)
 
             objectLine.color = visibleBallColour(best.objectBall.color)
             drawObjectPath(canvas, best.objectBall, best.pocket, objectLine)
 
+            // Highlight the exact pocket used by the selected shot.
+            canvas.drawCircle(best.pocket.x, best.pocket.y, 25f, selectedPocketPaint)
             canvas.drawCircle(
                 best.ghostBallCenter.x, best.ghostBallCenter.y,
                 max(8f, cue.radiusPx), ghostPaint
