@@ -153,6 +153,7 @@ class OverlayView(context: Context) : View(context) {
 
         // Each detected ball gets its own projected trail and resting-position ring.
         predictions.forEach { prediction ->
+            if (prediction.points.size < 2) return@forEach
             predictedPaint.color = if (prediction.isCueBall) Color.WHITE else visibleBallColour(prediction.color)
             for (index in 0 until prediction.points.lastIndex) {
                 val from = prediction.points[index]

@@ -1,106 +1,114 @@
 package com.example.poolaimassist
 
-import kotlin.math.abs
 import kotlin.math.max
 
+/**
+ * Conservative centre-ball predictor based on the actual detected cue direction.
+ * It predicts the first ball reached by the ray, its centre-line departure,
+ * the cue ball's tangent deflection, and cushion reflections.
+ */
 object BallMotionSimulator {
-    private class State(val ball: Ball, var position: Pt, var velocity: Pt) {
-        val trail = ArrayList<Pt>()
-        var pocketed = false
-    }
+    private data class RayResult(val points: List<Pt>, val end: Pt, val pocketed: Boolean)
 
     fun simulate(cue: Ball, objectBalls: List<Ball>, pockets: List<Pt>, aim: Pt): List<PredictedBallPath> {
-        if (pockets.size != 6 || aim.length() < 0.9f || objectBalls.isEmpty()) return emptyList()
+        if (pockets.size != 6 || aim.length() < 0.9f) return emptyList()
         val left = pockets.minOf { it.x }
         val right = pockets.maxOf { it.x }
         val top = pockets.minOf { it.y }
         val bottom = pockets.maxOf { it.y }
-        val radius = cue.radiusPx.coerceIn(5f, 40f)
-        val states = (listOf(cue) + objectBalls).map { ball ->
-            State(ball, ball.center, if (ball.isCueBall) aim.normalized() * (radius * 55f) else Pt(0f, 0f))
-        }
-        val dt = 0.014f
-        val deceleration = radius * 13f
-        val pocketRadius = radius * 1.65f
-
-        for (step in 0 until 650) {
-            var moving = false
-            for (state in states) {
-                if (state.pocketed) continue
-                val speed = state.velocity.length()
-                if (speed < radius * 0.55f) {
-                    state.velocity = Pt(0f, 0f)
-                    continue
-                }
-                moving = true
-                state.position = state.position + state.velocity * dt
-                val nextSpeed = max(0f, speed - deceleration * dt)
-                state.velocity = state.velocity * (nextSpeed / speed)
-
-                if (pockets.any { (it - state.position).length() < pocketRadius }) {
-                    state.pocketed = true
-                    state.velocity = Pt(0f, 0f)
-                } else {
-                    val minX = left + state.ball.radiusPx
-                    val maxX = right - state.ball.radiusPx
-                    val minY = top + state.ball.radiusPx
-                    val maxY = bottom - state.ball.radiusPx
-                    if (state.position.x < minX) {
-                        state.position = Pt(minX, state.position.y)
-                        state.velocity = Pt(abs(state.velocity.x) * 0.82f, state.velocity.y)
-                    } else if (state.position.x > maxX) {
-                        state.position = Pt(maxX, state.position.y)
-                        state.velocity = Pt(-abs(state.velocity.x) * 0.82f, state.velocity.y)
-                    }
-                    if (state.position.y < minY) {
-                        state.position = Pt(state.position.x, minY)
-                        state.velocity = Pt(state.velocity.x, abs(state.velocity.y) * 0.82f)
-                    } else if (state.position.y > maxY) {
-                        state.position = Pt(state.position.x, maxY)
-                        state.velocity = Pt(state.velocity.x, -abs(state.velocity.y) * 0.82f)
-                    }
-                }
-                if (!state.pocketed && step % 4 == 0) state.trail.add(state.position)
-            }
-
-            // Equal-mass, near-elastic collision response with overlap correction.
-            for (i in states.indices) {
-                val a = states[i]
-                if (a.pocketed) continue
-                for (j in i + 1 until states.size) {
-                    val b = states[j]
-                    if (b.pocketed) continue
-                    val delta = b.position - a.position
-                    val distance = delta.length()
-                    val minimum = a.ball.radiusPx + b.ball.radiusPx
-                    if (distance <= 0.001f || distance >= minimum) continue
-                    val normal = delta * (1f / distance)
-                    val relative = a.velocity - b.velocity
-                    val along = relative.x * normal.x + relative.y * normal.y
-                    if (along > 0f) {
-                        val impulse = normal * along
-                        a.velocity = a.velocity - impulse
-                        b.velocity = b.velocity + impulse
-                    }
-                    val correction = normal * ((minimum - distance) * 0.52f)
-                    a.position = a.position - correction
-                    b.position = b.position + correction
-                }
-            }
-            if (!moving && step > 4) break
+        val direction = aim.normalized()
+        val hit = firstBallHit(cue, objectBalls, direction)
+        if (hit == null) {
+            val path = trace(cue.center, direction, cue.radiusPx, left, right, top, bottom, pockets)
+            return listOf(path.asPrediction(cue))
         }
 
-        return states.map { state ->
-            if (!state.pocketed && (state.trail.isEmpty() || (state.trail.last() - state.position).length() > 1f)) {
-                state.trail.add(state.position)
-            }
-            PredictedBallPath(
-                points = state.trail.toList(),
-                finalCenter = state.position,
-                pocketed = state.pocketed,
-                color = state.ball.color,
-                isCueBall = state.ball.isCueBall
-            )
-        }
+        val (target, distance) = hit
+        val contact = cue.center + direction * distance
+        val normal = (target.center - contact).normalized()
+        if (normal.length() < 0.9f) return emptyList()
+
+        val normalSpeed = direction.x * normal.x + direction.y * normal.y
+        val tangent = Pt(
+            direction.x - normal.x * normalSpeed,
+            direction.y - normal.y * normalSpeed
+        ).normalized()
+
+        val objectPath = trace(target.center, normal, target.radiusPx, left, right, top, bottom, pockets)
+        val cuePath = if (tangent.length() > 0.12f) {
+            trace(contact, tangent, cue.radiusPx, left, right, top, bottom, pockets)
+        } else RayResult(listOf(contact), contact, false)
+
+        return listOf(cuePath.asPrediction(cue), objectPath.asPrediction(target))
     }
+
+    private fun firstBallHit(cue: Ball, balls: List<Ball>, d: Pt): Pair<Ball, Float>? {
+        var best = Float.POSITIVE_INFINITY
+        var selected: Ball? = null
+        for (ball in balls) {
+            val rel = ball.center - cue.center
+            val along = rel.x * d.x + rel.y * d.y
+            if (along <= 0f) continue
+            val perp2 = rel.x * rel.x + rel.y * rel.y - along * along
+            val combined = cue.radiusPx + ball.radiusPx
+            if (perp2 > combined * combined) continue
+            val distance = along - kotlin.math.sqrt(max(0f, combined * combined - perp2))
+            if (distance > 0f && distance < best) {
+                best = distance
+                selected = ball
+            }
+        }
+        return selected?.let { it to best }
+    }
+
+    private fun trace(
+        start: Pt, input: Pt, radius: Float,
+        left: Float, right: Float, top: Float, bottom: Float, pockets: List<Pt>
+    ): RayResult {
+        var pos = start
+        var dir = input.normalized()
+        val points = mutableListOf(start)
+        val inset = radius.coerceAtLeast(1f)
+        repeat(5) {
+            if (dir.length() < 0.9f) return@repeat
+            val minX = left + inset
+            val maxX = right - inset
+            val minY = top + inset
+            val maxY = bottom - inset
+            var distance = Float.POSITIVE_INFINITY
+            var reflectX = false
+            if (dir.x > 0.0001f) {
+                val d = (maxX - pos.x) / dir.x
+                if (d > 1f && d < distance) { distance = d; reflectX = true }
+            } else if (dir.x < -0.0001f) {
+                val d = (minX - pos.x) / dir.x
+                if (d > 1f && d < distance) { distance = d; reflectX = true }
+            }
+            if (dir.y > 0.0001f) {
+                val d = (maxY - pos.y) / dir.y
+                if (d > 1f && d < distance) { distance = d; reflectX = false }
+            } else if (dir.y < -0.0001f) {
+                val d = (minY - pos.y) / dir.y
+                if (d > 1f && d < distance) { distance = d; reflectX = false }
+            }
+            if (!distance.isFinite()) return RayResult(points, pos, false)
+            val end = pos + dir * distance
+            if (pockets.any { (it - end).length() <= radius * 2.3f }) {
+                points.add(end)
+                return RayResult(points, end, true)
+            }
+            points.add(end)
+            pos = end
+            dir = if (reflectX) Pt(-dir.x, dir.y) else Pt(dir.x, -dir.y)
+        }
+        return RayResult(points, pos, false)
+    }
+
+    private fun RayResult.asPrediction(ball: Ball) = PredictedBallPath(
+        points = points,
+        finalCenter = end,
+        pocketed = pocketed,
+        color = ball.color,
+        isCueBall = ball.isCueBall
+    )
 }
